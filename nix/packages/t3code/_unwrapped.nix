@@ -150,7 +150,14 @@ in
         pnpmWorkspaces
         ;
       fetcherVersion = 4;
-      hash = "sha256-6dML9+jpxFIQDQ+PrOy1i6solqJJLT62sDSDQ/aozK4=";
+      # The fetched store differs on macOS, so each platform has its own hash.
+      # scripts/update-t3code.sh runs on Linux and refreshes only the Linux
+      # hash. After a version bump, take the macOS hash from the mismatch a
+      # macOS build reports.
+      hash =
+        if stdenv.hostPlatform.isDarwin
+        then "sha256-qSTBiQ2kDXQBlRSPuMKf9eTbpU/IpSLB6qJQukCroFA="
+        else "sha256-6dML9+jpxFIQDQ+PrOy1i6solqJJLT62sDSDQ/aozK4=";
     };
 
     nativeBuildInputs =
