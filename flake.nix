@@ -42,8 +42,6 @@
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
 
-    llm-agents.url = "github:numtide/llm-agents.nix";
-
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
