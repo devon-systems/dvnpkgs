@@ -10,7 +10,13 @@ _: {
         ruff-check.enable = true;
         ruff-format.enable = true;
         shellcheck.enable = true;
-        shfmt.enable = true;
+        # Newer treefmt-nix leaves these unset, so shfmt falls back to tabs.
+        # Pin the previous defaults so both pins format the same way.
+        shfmt = {
+          enable = true;
+          indent_size = 2;
+          simplify = true;
+        };
         statix.enable = true;
         yamllint = {
           enable = true;
