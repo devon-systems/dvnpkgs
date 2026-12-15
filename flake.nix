@@ -29,11 +29,6 @@
       inputs.uv2nix.follows = "uv2nix";
     };
 
-    tg = {
-      url = "git+https://tangled.org/aly.codes/tg";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     freepilot = {
       url = "github:alyraffauf/freepilot";
       inputs.nixpkgs.follows = "nixpkgs";

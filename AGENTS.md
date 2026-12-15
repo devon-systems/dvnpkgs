@@ -16,4 +16,4 @@ Before committing, run `nix fmt` and `nix flake check`. Build changed packages o
 
 Keep package edits separate from dependency upgrades when possible. Run `just update <input>` and commit `flake.lock`. Keep this repository's nixpkgs pin independent of consumers.
 
-Use scoped Conventional Commits, such as `feat(tg): export the MCP server` or `fix(sway): update the wlroots patch`.
+Use scoped Conventional Commits, such as `feat(tmux): export the personal configuration` or `fix(sway): update the wlroots patch`.
