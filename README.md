@@ -6,8 +6,6 @@ My Nix packages and pinned upstream exports.
 
 | Export                     | Source                                                   | `x86_64-linux` | `aarch64-darwin` |
 | -------------------------- | -------------------------------------------------------- | -------------- | ---------------- |
-| `tg`                       | Re-export from `aly.codes/tg`                            | Yes            | Yes              |
-| `tgmcp`                    | Re-export from `aly.codes/tg`                            | Yes            | Yes              |
 | `sway`                     | Sway with wlroots patches                                | Yes            | No               |
 | `tmux`                     | Personal tmux configuration                              | Yes            | Yes              |
 | `vicinae-extensions-pdsls` | PDSls integration for Vicinae                            | Yes            | Yes              |
@@ -75,7 +73,7 @@ Then select a package for the current system:
 
 ```nix
 home.packages = [
-  inputs.dvnpkgs.packages.${pkgs.stdenv.hostPlatform.system}.tg
+  inputs.dvnpkgs.packages.${pkgs.stdenv.hostPlatform.system}.tmux
 ];
 ```
 
@@ -87,7 +85,7 @@ load it automatically. Package definitions live in `nix/packages/<name>/`.
 Build one package or every package supported on your system:
 
 ```sh
-just build tg
+just build tmux
 just build-all
 ```
 
@@ -107,7 +105,7 @@ run every build.
 Update a flake input and commit the new lockfile:
 
 ```sh
-just update tg
+just update nixpkgs
 ```
 
 Preview and apply a Zen update:
