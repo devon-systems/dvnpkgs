@@ -80,7 +80,16 @@ home.packages = [
 ## Development
 
 Enter the pinned development shell with `nix develop`, or run `direnv allow` to
-load it automatically. Package definitions live in `nix/packages/<name>/`.
+load it automatically.
+
+Define each package in `nix/packages/<name>/default.nix`. Keep its platform
+conditions and checks in the same flake-parts module. The flake uses
+`import-tree` to load modules under `nix/` automatically. Prefix helper Nix
+files with `_` to exclude them.
+
+Vicinae extensions share `nix/packages/_build-vicinae-extension.nix`. The
+updater discovers each extension by its pin file at
+`nix/packages/vicinae-extensions-<extension>/sources.json`.
 
 Build one package or every package supported on your system:
 
@@ -96,9 +105,9 @@ nix fmt
 nix flake check
 ```
 
-CI builds every exported package on its supported systems. Pull requests build
-packages and checks whose derivations change. Changes to the flake or CI logic
-run every build.
+CI evaluates both systems and builds packages and checks missing from the
+binary caches. Pull requests that change the workflows or CI planner also run
+at least one build per system.
 
 ## Update dependencies
 
