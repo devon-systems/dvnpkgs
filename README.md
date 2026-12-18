@@ -87,9 +87,9 @@ conditions and checks in the same flake-parts module. The flake uses
 `import-tree` to load modules under `nix/` automatically. Prefix helper Nix
 files with `_` to exclude them.
 
-Vicinae extensions each have a module and a `sources.json` pin under
-`nix/packages/vicinae-extensions/<extension>/`. They share
-`_build-extension.nix`. The updater discovers extensions by their pin files.
+Vicinae extensions share `nix/packages/_build-vicinae-extension.nix`. The
+updater discovers each extension by its pin file at
+`nix/packages/vicinae-extensions-<extension>/sources.json`.
 
 Build one package or every package supported on your system:
 

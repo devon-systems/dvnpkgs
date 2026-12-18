@@ -18,13 +18,8 @@ jobs:
       - name: Find packaged extensions
         id: extensions
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          from pathlib import Path
-
-          pins = Path("nix/packages/vicinae-extensions").glob("*/sources.json")
-          print("names=" + json.dumps(sorted(path.parent.name for path in pins)))
-          PY
+          names=$(python3 scripts/update-vicinae-extension.py --list)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
 
   update-vicinae-extension:
     needs: discover
@@ -37,4 +32,4 @@ jobs:
     with:
       package: vicinae-extensions-${{ matrix.extension }}
       command: nix develop -c python scripts/update-vicinae-extension.py ${{ matrix.extension }} --report "$RUNNER_TEMP/update-pr.json"
-      paths: nix/packages/vicinae-extensions/${{ matrix.extension }}/sources.json
+      paths: nix/packages/vicinae-extensions-${{ matrix.extension }}/sources.json

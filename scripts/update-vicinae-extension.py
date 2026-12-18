@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 REPOSITORY = "raycast/extensions"
-EXTENSIONS = Path("nix/packages/vicinae-extensions")
+PACKAGE_PREFIX = "vicinae-extensions-"
 
 
 def run(*command: str) -> str:
@@ -86,7 +86,7 @@ def report(
 ) -> dict[str, object]:
     """Provide extension pin changes and the upstream comparison for the PR."""
     return {
-        "package": f"vicinae-extensions-{name}",
+        "package": f"{PACKAGE_PREFIX}{name}",
         "changes": [
             {"name": label, "before": current[key], "after": updated[key]}
             for key, label in (
@@ -101,11 +101,17 @@ def report(
 
 def main() -> None:
     """Preview or apply an extension update and optionally write PR metadata."""
+    pins = {
+        path.parent.name.removeprefix(PACKAGE_PREFIX): path
+        for path in Path("nix/packages").glob(f"{PACKAGE_PREFIX}*/sources.json")
+    }
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "extension",
-        choices=sorted(path.parent.name for path in EXTENSIONS.glob("*/sources.json")),
-        help="Extension to update",
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
+        "extension", nargs="?", choices=sorted(pins), help="Extension to update"
+    )
+    selection.add_argument(
+        "--list", action="store_true", help="Print packaged extension names as JSON"
     )
     parser.add_argument(
         "--check", action="store_true", help="Print pins without writing"
@@ -114,7 +120,10 @@ def main() -> None:
         "--report", type=Path, help="Write pin changes and upstream URL as JSON"
     )
     arguments = parser.parse_args()
-    sources = EXTENSIONS / arguments.extension / "sources.json"
+    if arguments.list:
+        print(json.dumps(sorted(pins)))
+        return
+    sources = pins[arguments.extension]
 
     try:
         current = json.loads(sources.read_text())
