@@ -10,8 +10,8 @@
   secretsDir,
   keysDir,
   stubHostName,
-  metricsDir,
-  metricsScraper,
+  metricsDir ? null,
+  metricsScraper ? null,
   requireMetricsTmpfiles ? (metricsScraper == "prometheus-node"),
   clusterDnsSuffix ? null,
   clusterWgInterface ? null,
@@ -280,7 +280,7 @@
     ++ lib.mapAttrsToList (_: home: sopsFilesFromCfg home.config) (self.homeConfigurations or {})
   ));
 
-  secretEntries = builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir secretsDir));
+  secretEntries = builtins.filter (name: name != ".gitkeep") (builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir secretsDir)));
   secretRefFailures = map (name: "secrets/${name}: not referenced by any host or Home Manager config") (
     builtins.filter (
       name:
@@ -313,7 +313,7 @@
     ++ lib.mapAttrsToList (_: host: keyFilesFromHostCfg host.config) (self.darwinConfigurations or {})
   ));
 
-  keyEntries = builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir keysDir));
+  keyEntries = builtins.filter (name: name != ".gitkeep") (builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir keysDir)));
   allowedRootKeys = map (host: "root_${host}.pub") activeHostNames;
   keyRefFailures = map (name: "keys/${name}: not an active host key, Flux key, or referenced by any host config") (
     builtins.filter (
@@ -634,15 +634,24 @@
       execStrings ++ stateStrings ++ (svc.serviceConfig.ReadWritePaths or []) ++ lib.optional ((svc.script or "") != "") svc.script)
     addedServices));
 
-    metricsBaseName = baseNameOf metricsDir;
+    metricsBaseName =
+      if metricsDir == null
+      then null
+      else baseNameOf metricsDir;
     referencesMetricsDir =
-      lib.hasInfix metricsDir alloyText
-      || lib.hasInfix metricsDir execText
-      || lib.hasInfix metricsBaseName execText
-      || lib.any (flag: lib.hasInfix metricsDir flag) (cfg.services.prometheus.exporters.node.extraFlags or []);
-    createsMetricsDir = lib.any (rule: lib.hasInfix metricsDir rule) cfg.systemd.tmpfiles.rules;
+      metricsDir
+      != null
+      && (
+        lib.hasInfix metricsDir alloyText
+        || lib.hasInfix metricsDir execText
+        || lib.hasInfix metricsBaseName execText
+        || lib.any (flag: lib.hasInfix metricsDir flag) (cfg.services.prometheus.exporters.node.extraFlags or [])
+      );
+    createsMetricsDir = metricsDir != null && lib.any (rule: lib.hasInfix metricsDir rule) cfg.systemd.tmpfiles.rules;
     scraperEnabled =
-      if metricsScraper == "alloy"
+      if metricsScraper == null
+      then true
+      else if metricsScraper == "alloy"
       then cfg.services.alloy.enable
       else cfg.services.prometheus.exporters.node.enable;
     scraperOptionName =
