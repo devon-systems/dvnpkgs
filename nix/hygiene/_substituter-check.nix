@@ -17,13 +17,14 @@
 
   flakeExtraSubstituters = ((import flakeNixPath).nixConfig or {}).extra-substituters or [];
 
-  substituterFailures = lib.concatMap (url: let
-    base = stripCacheUrl url;
-    prio = extractCachePriority url;
-  in
-    lib.optional (builtins.elem base slowCaches && (prio == null || prio < 45))
-    "flake.nix nixConfig.extra-substituters: slow cache ${url} must set ?priority=45 or higher")
-  flakeExtraSubstituters;
+  substituterFailures =
+    lib.concatMap (url: let
+      base = stripCacheUrl url;
+      prio = extractCachePriority url;
+    in
+      lib.optional (builtins.elem base slowCaches && (prio == null || prio < 45))
+      "flake.nix nixConfig.extra-substituters: slow cache ${url} must set ?priority=45 or higher")
+    flakeExtraSubstituters;
 in
   pkgs.runCommand "substituter-hygiene" {} (
     if substituterFailures == []
