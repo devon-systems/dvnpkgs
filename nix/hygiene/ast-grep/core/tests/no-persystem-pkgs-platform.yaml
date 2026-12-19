@@ -11,12 +11,15 @@ valid:
   - |
     {inputs, ...}: {
       perSystem = {system, ...}: {
-        packages.demo = inputs.freepilot.packages.${system}.freepilot;
+        packages.demo = inputs.dvnpkgs.packages.${system}.check-k8s;
       };
     }
   - |
-    {lib, pkgs}:
-      lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.hello
+    _: {
+      flake.nixosModules.demo = {lib, pkgs, ...}: {
+        environment.systemPackages = lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.hello;
+      };
+    }
 invalid:
   - |
     {lib, ...}: {
@@ -37,6 +40,6 @@ invalid:
   - |
     {inputs, ...}: {
       perSystem = {pkgs, ...}: {
-        packages.demo = inputs.freepilot.packages.${pkgs.stdenv.hostPlatform.system}.freepilot;
+        packages.demo = inputs.dvnpkgs.packages.${pkgs.stdenv.hostPlatform.system}.check-k8s;
       };
     }
