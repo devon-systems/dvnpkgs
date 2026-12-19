@@ -1,6 +1,10 @@
 {lib, ...}: {
-  perSystem = {pkgs, ...}: {
-    packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (let
+  perSystem = {
+    pkgs,
+    system,
+    ...
+  }: {
+    packages = lib.optionalAttrs (lib.hasSuffix "-linux" system) (let
       patchedWlroots = pkgs.wlroots_0_20.overrideAttrs (previousAttrs: {
         patches =
           (previousAttrs.patches or [])

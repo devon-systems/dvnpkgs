@@ -1,5 +1,9 @@
 {lib, ...}: {
-  perSystem = {pkgs, ...}: {
+  perSystem = {
+    pkgs,
+    system,
+    ...
+  }: {
     checks.backup-metrics =
       pkgs.runCommand "backup-metrics-tests" {
         nativeBuildInputs = [(pkgs.python3.withPackages (python: [python.pyyaml]))];
@@ -18,7 +22,7 @@
         ty check --python-version 3.13 backup-metrics.py
         touch "$out"
       '';
-    packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    packages = lib.optionalAttrs (lib.hasSuffix "-linux" system) {
       backup-metrics = pkgs.writeShellApplication {
         name = "backup-metrics";
         runtimeInputs = [pkgs.python3 pkgs.systemd pkgs.coreutils];

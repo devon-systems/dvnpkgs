@@ -1,12 +1,18 @@
 _: {
-  perSystem = {pkgs, ...}: {
+  perSystem = {
+    lib,
+    system,
+    ...
+  }: let
+    isLinux = lib.hasSuffix "-linux" system;
+  in {
     treefmt.config = {
       settings.formatter.yamllint.excludes = ["nix/packages/check-k8s/gotk-components.yaml"];
       programs = {
-        actionlint.enable = pkgs.stdenv.hostPlatform.isLinux;
+        actionlint.enable = isLinux;
         alejandra.enable = true;
         deadnix.enable = true;
-        opa.enable = pkgs.stdenv.hostPlatform.isLinux;
+        opa.enable = isLinux;
         prettier.enable = true;
         ruff-check.enable = true;
         ruff-format.enable = true;
