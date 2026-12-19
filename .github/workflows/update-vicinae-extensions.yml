@@ -15,6 +15,8 @@ jobs:
       extensions: ${{ steps.extensions.outputs.names }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Find packaged extensions
         id: extensions
         run: |
@@ -27,8 +29,11 @@ jobs:
       fail-fast: false
       matrix:
         extension: ${{ fromJSON(needs.discover.outputs.extensions) }}
-    uses: ./.github/workflows/update-package.yml
-    secrets: inherit
+    # actionlint does not yet accept GitHub's $/... self-repository syntax.
+    uses: ./.github/workflows/update-package.yml # zizmor: ignore[self-repository]
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     with:
       package: vicinae-extensions-${{ matrix.extension }}
       command: nix develop -c python scripts/update-vicinae-extension.py ${{ matrix.extension }} --report "$RUNNER_TEMP/update-pr.json"

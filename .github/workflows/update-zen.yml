@@ -10,8 +10,11 @@ permissions:
 
 jobs:
   update-zen:
-    uses: ./.github/workflows/update-package.yml
-    secrets: inherit
+    # actionlint does not yet accept GitHub's $/... self-repository syntax.
+    uses: ./.github/workflows/update-package.yml # zizmor: ignore[self-repository]
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     with:
       package: zen-browser
       command: bash scripts/update-zen.sh

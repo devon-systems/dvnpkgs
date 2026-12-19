@@ -85,7 +85,8 @@ load it automatically.
 Define each package in `nix/packages/<name>/default.nix`. Keep its platform
 conditions and checks in the same flake-parts module. The flake uses
 `import-tree` to load modules under `nix/` automatically. Prefix helper Nix
-files with `_` to exclude them.
+files with `_` to exclude them. See [STYLE.md](STYLE.md) for repository
+architecture and style conventions.
 
 Vicinae extensions share `nix/packages/_build-vicinae-extension.nix`. The
 updater discovers each extension by its pin file at
