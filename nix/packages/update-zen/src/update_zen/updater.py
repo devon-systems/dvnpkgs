@@ -1,11 +1,12 @@
 """Validate releases and replace the source pin atomically."""
 
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
-from .models import ArchiveSource, SourcePin, parse_release_version
+from .models import ArchiveSource, Release, SourcePin, parse_release_version
 from .upstream import (
     download_archive_hash,
     fetch_browser_versions,
@@ -13,9 +14,17 @@ from .upstream import (
 )
 
 
+@dataclass(frozen=True)
+class PinUpdate:
+    """Resolved source pin alongside its upstream GitHub release."""
+
+    pin: SourcePin
+    release: Release
+
+
 def fetch_next_pin(
     client: httpx.Client, current: SourcePin, token: str | None
-) -> SourcePin:
+) -> PinUpdate:
     """Validate the latest release and return its pin without changing files."""
     release = fetch_latest_release(client, token)
     version = release.tag_name
@@ -35,7 +44,31 @@ def fetch_next_pin(
         raise ValueError(
             f"Pinned release {updated.version} changed upstream; review its archive and metadata manually"
         )
-    return updated
+    return PinUpdate(pin=updated, release=release)
+
+
+def build_report(
+    current: SourcePin, updated: SourcePin, release: Release
+) -> dict[str, object]:
+    """Build PR metadata matching scripts/update-pr.jq."""
+    return {
+        "package": "zen-browser",
+        "changes": [
+            {"name": "Zen", "before": current.version, "after": updated.version},
+            {
+                "name": "Firefox",
+                "before": current.firefox_version,
+                "after": updated.firefox_version,
+            },
+            {
+                "name": "x86_64-linux SHA-256",
+                "before": current.linux_archive.hash,
+                "after": updated.linux_archive.hash,
+            },
+        ],
+        "upstream": str(release.html_url),
+        "notes": release.body or "",
+    }
 
 
 def write_pin(path: Path, pin: SourcePin) -> None:

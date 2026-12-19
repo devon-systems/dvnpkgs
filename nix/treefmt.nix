@@ -12,6 +12,7 @@ _: {
         actionlint.enable = isLinux;
         alejandra.enable = true;
         deadnix.enable = true;
+        gofmt.enable = true;
         opa.enable = isLinux;
         prettier.enable = true;
         ruff-check.enable = true;

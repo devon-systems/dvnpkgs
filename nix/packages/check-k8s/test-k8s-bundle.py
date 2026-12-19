@@ -186,5 +186,108 @@ class TailscaleChartTests(unittest.TestCase):
             self.check({})
 
 
+class OfflineRenderTests(unittest.TestCase):
+    def test_offline_render_skips_network_and_defaults_namespaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            chart_dir = root / "k8s/charts/demo"
+            chart_dir.mkdir(parents=True)
+            targets = {
+                "flux-system": {
+                    "path": root / "k8s/flux-system",
+                    "documents": [
+                        {
+                            "kind": "HelmRepository",
+                            "metadata": {
+                                "name": "upstream",
+                                "namespace": "flux-system",
+                            },
+                            "spec": {"url": "https://example.invalid/charts"},
+                        }
+                    ],
+                },
+                "demo": {
+                    "path": root / "k8s/demo",
+                    "documents": [
+                        {
+                            "kind": "HelmRelease",
+                            "metadata": {"name": "upstream-app", "namespace": "demo"},
+                            "spec": {
+                                "targetNamespace": "demo",
+                                "chart": {
+                                    "spec": {
+                                        "chart": "tailscale-operator",
+                                        "version": "1.0.0",
+                                        "sourceRef": {
+                                            "kind": "HelmRepository",
+                                            "name": "upstream",
+                                            "namespace": "flux-system",
+                                        },
+                                    }
+                                },
+                            },
+                        },
+                        {
+                            "kind": "HelmRelease",
+                            "metadata": {
+                                "name": "local-app",
+                                "namespace": "flux-system",
+                            },
+                            "spec": {
+                                "targetNamespace": "demo",
+                                "chart": {
+                                    "spec": {
+                                        "chart": "k8s/charts/demo",
+                                        "sourceRef": {
+                                            "kind": "GitRepository",
+                                            "name": "flux-system",
+                                            "namespace": "flux-system",
+                                        },
+                                    }
+                                },
+                            },
+                        },
+                    ],
+                },
+            }
+            rendered_docs = [
+                {"kind": "Deployment", "metadata": {"name": "web"}},
+                {"kind": "ClusterRole", "metadata": {"name": "demo-role"}},
+            ]
+            output_dir = root / "rendered"
+            with (
+                patch.object(
+                    checker,
+                    "chart_version_exists",
+                    side_effect=AssertionError("unexpected network check"),
+                ),
+                patch.object(
+                    checker,
+                    "check_tailscale_chart",
+                    side_effect=AssertionError("unexpected tailscale fetch"),
+                ),
+                patch.object(checker.subprocess, "run") as run_mock,
+                patch.object(checker, "render", return_value=rendered_docs),
+            ):
+                checker.render_charts(
+                    checker.ChartRenderContext(
+                        root=root,
+                        temporary=root,
+                        kubernetes_version="1.33.0",
+                        ancestors={"flux-system": set(), "demo": {"flux-system"}},
+                        offline=True,
+                    ),
+                    targets,
+                )
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0][:2], ["helm", "lint"])
+            checker.write_rendered_targets(targets, output_dir)
+            written = list(yaml.safe_load_all((output_dir / "demo.yaml").read_text()))
+            deployment = next(d for d in written if d["kind"] == "Deployment")
+            cluster_role = next(d for d in written if d["kind"] == "ClusterRole")
+            self.assertEqual(deployment["metadata"]["namespace"], "demo")
+            self.assertNotIn("namespace", cluster_role["metadata"])
+
+
 if __name__ == "__main__":
     unittest.main()
