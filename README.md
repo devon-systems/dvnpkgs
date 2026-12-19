@@ -77,6 +77,19 @@ home.packages = [
 ];
 ```
 
+## Templates
+
+Bootstrap a new repository with the shared style guide, `treefmt`, `ast-grep`,
+`ty`, flake-lock hygiene, and GitHub Actions CI policy pre-wired:
+
+```sh
+# General flake repository
+nix flake init -t github:devon-systems/dvnpkgs
+
+# NixOS deployment repository (adds nix/modules, nix/hosts, repoFile, mkModuleChecks)
+nix flake init -t github:devon-systems/dvnpkgs#deployment
+```
+
 ## Development
 
 Enter the pinned development shell with `nix develop`, or run `direnv allow` to

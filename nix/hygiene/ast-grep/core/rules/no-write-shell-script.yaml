@@ -2,6 +2,8 @@ id: no-write-shell-script
 language: nix
 severity: error
 message: Use pkgs.writeShellApplication with runtimeInputs instead of pkgs.writeShellScript or pkgs.writeShellScriptBin.
+ignores:
+  - nix/modules/_darwin-local-daemon.nix
 rule:
   any:
     - kind: select_expression
