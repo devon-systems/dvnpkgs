@@ -117,8 +117,8 @@
         )
         bodies);
       targets = lib.unique (lib.concatMap (body:
-        lib.concatMap collectSelfTargets ((body.imports or []) ++ homeManagerImportsOf body))
-      bodies);
+          lib.concatMap collectSelfTargets ((body.imports or []) ++ homeManagerImportsOf body))
+        bodies);
     in {
       inherit file keys optionRoots targets;
     };
@@ -190,10 +190,11 @@
       allKeys);
 
   validOptionRoots = [repoPrefix] ++ allowedOptionRoots;
-  badOptionNamespaceFailures = lib.concatMap (entry:
-    map (root: "invalid custom option namespace on ${entry.id}: options.${root} (expected options.${repoPrefix}.*)")
-    (builtins.filter (root: !(builtins.elem root validOptionRoots)) entry.optionRoots))
-  featureModules;
+  badOptionNamespaceFailures =
+    lib.concatMap (entry:
+      map (root: "invalid custom option namespace on ${entry.id}: options.${root} (expected options.${repoPrefix}.*)")
+      (builtins.filter (root: !(builtins.elem root validOptionRoots)) entry.optionRoots))
+    featureModules;
 
   moduleKeyFailures = missingKeyFailures ++ duplicateKeyFailures ++ badFormatKeyFailures ++ badOptionNamespaceFailures;
 
@@ -218,9 +219,9 @@
     if cfg ? home-manager
     then
       lib.concatLists (lib.mapAttrsToList (user: userCfg:
-        (lib.optionals (userCfg ? sops) (checkList "${prefix}.home-manager.users.${user}.sops.age.sshKeyPaths" userCfg.sops.age.sshKeyPaths))
-        ++ checkList "${prefix}.home-manager.users.${user}.home.sessionPath" userCfg.home.sessionPath)
-      cfg.home-manager.users)
+          (lib.optionals (userCfg ? sops) (checkList "${prefix}.home-manager.users.${user}.sops.age.sshKeyPaths" userCfg.sops.age.sshKeyPaths))
+          ++ checkList "${prefix}.home-manager.users.${user}.home.sessionPath" userCfg.home.sessionPath)
+        cfg.home-manager.users)
     else [];
 
   checkNixosLists = prefix: cfg:
@@ -248,16 +249,16 @@
     ++ checkHomeUsers prefix cfg;
 
   nixosDedupFailures = lib.concatLists (lib.mapAttrsToList (hostName: host:
-    checkNixosLists "nixosConfigurations.${hostName}" host.config)
-  (self.nixosConfigurations or {}));
+      checkNixosLists "nixosConfigurations.${hostName}" host.config)
+    (self.nixosConfigurations or {}));
 
   darwinDedupFailures = lib.concatLists (lib.mapAttrsToList (hostName: host:
-    checkDarwinLists "darwinConfigurations.${hostName}" host.config)
-  (self.darwinConfigurations or {}));
+      checkDarwinLists "darwinConfigurations.${hostName}" host.config)
+    (self.darwinConfigurations or {}));
 
   systemDedupFailures = lib.concatLists (lib.mapAttrsToList (hostName: host:
-    checkHomeUsers "systemConfigs.${hostName}" host.config)
-  systemConfigEvals);
+      checkHomeUsers "systemConfigs.${hostName}" host.config)
+    systemConfigEvals);
 
   hostDedupFailures = nixosDedupFailures ++ darwinDedupFailures ++ systemDedupFailures;
 
@@ -298,13 +299,13 @@
 
   keyFilesFromHostCfg = cfg: let
     userKeyFiles = lib.concatLists (lib.mapAttrsToList (_: user:
-      map toString (user.openssh.authorizedKeys.keyFiles or []))
-    (cfg.users.users or {}));
+        map toString (user.openssh.authorizedKeys.keyFiles or []))
+      (cfg.users.users or {}));
     knownHostKeyFiles = builtins.filter (path: path != null) (lib.mapAttrsToList (_: host:
-      if (host.publicKeyFile or null) != null
-      then toString host.publicKeyFile
-      else null)
-    (cfg.programs.ssh.knownHosts or {}));
+        if (host.publicKeyFile or null) != null
+        then toString host.publicKeyFile
+        else null)
+      (cfg.programs.ssh.knownHosts or {}));
   in
     userKeyFiles ++ knownHostKeyFiles;
 
@@ -330,18 +331,18 @@
   );
 
   nixosOverlayFailures = lib.concatLists (lib.mapAttrsToList (hostName: host: let
-    count = builtins.length (host.config.nixpkgs.overlays or []);
-  in
-    lib.optional (count != 0)
-    "nixosConfigurations.${hostName}: nixpkgs.overlays must be empty to share sharedPackageSets (found ${toString count})")
-  (self.nixosConfigurations or {}));
+      count = builtins.length (host.config.nixpkgs.overlays or []);
+    in
+      lib.optional (count != 0)
+      "nixosConfigurations.${hostName}: nixpkgs.overlays must be empty to share sharedPackageSets (found ${toString count})")
+    (self.nixosConfigurations or {}));
 
   darwinOverlayFailures = lib.concatLists (lib.mapAttrsToList (hostName: host: let
-    count = builtins.length (host.config.nixpkgs.overlays or []);
-  in
-    lib.optional (count != 0)
-    "darwinConfigurations.${hostName}: nixpkgs.overlays must be empty to share sharedPackageSets (found ${toString count})")
-  (self.darwinConfigurations or {}));
+      count = builtins.length (host.config.nixpkgs.overlays or []);
+    in
+      lib.optional (count != 0)
+      "darwinConfigurations.${hostName}: nixpkgs.overlays must be empty to share sharedPackageSets (found ${toString count})")
+    (self.darwinConfigurations or {}));
 
   systemConfigModuleFailures =
     if systemConfigModules == null
@@ -378,30 +379,30 @@
   flakeSubstituterFailures = checkSlowCachePriority "flake.nix nixConfig.extra-substituters" flakeExtraSubstituters;
 
   nixosSubstituterFailures = lib.concatLists (lib.mapAttrsToList (hostName: host: let
-    settings = host.config.nix.settings or {};
-    primarySubs = settings.substituters or [];
-    extraSubs = settings.extra-substituters or [];
-    extraBases = map stripCacheUrl extraSubs;
-    prefix = "nixosConfigurations.${hostName}.nix.settings";
-    primaryOk =
-      builtins.length primarySubs
-      == 1
-      && stripCacheUrl (builtins.head primarySubs) == "https://cache.nixos.org"
-      && (let
-        prio = extractCachePriority (builtins.head primarySubs);
-      in
-        prio != null && prio < 39);
-  in
-    (lib.optional (!primaryOk)
-      "${prefix}.substituters: expected only cache.nixos.org with ?priority<39, got ${lib.concatStringsSep ", " primarySubs}")
-    ++ checkSlowCachePriority "${prefix}.extra-substituters" extraSubs
-    ++ lib.concatMap (
-      base:
-        lib.optional (!(builtins.elem base extraBases))
-        "${prefix}.extra-substituters: missing shared flake cache ${base}"
-    )
-    sharedFlakeCacheBases)
-  (self.nixosConfigurations or {}));
+      settings = host.config.nix.settings or {};
+      primarySubs = settings.substituters or [];
+      extraSubs = settings.extra-substituters or [];
+      extraBases = map stripCacheUrl extraSubs;
+      prefix = "nixosConfigurations.${hostName}.nix.settings";
+      primaryOk =
+        builtins.length primarySubs
+        == 1
+        && stripCacheUrl (builtins.head primarySubs) == "https://cache.nixos.org"
+        && (let
+          prio = extractCachePriority (builtins.head primarySubs);
+        in
+          prio != null && prio < 39);
+    in
+      (lib.optional (!primaryOk)
+        "${prefix}.substituters: expected only cache.nixos.org with ?priority<39, got ${lib.concatStringsSep ", " primarySubs}")
+      ++ checkSlowCachePriority "${prefix}.extra-substituters" extraSubs
+      ++ lib.concatMap (
+        base:
+          lib.optional (!(builtins.elem base extraBases))
+          "${prefix}.extra-substituters: missing shared flake cache ${base}"
+      )
+      sharedFlakeCacheBases)
+    (self.nixosConfigurations or {}));
 
   allHostExtraCacheBases = lib.unique (lib.concatLists (lib.mapAttrsToList (
       _: host: map stripCacheUrl (host.config.nix.settings.extra-substituters or [])
@@ -451,41 +452,42 @@
       (builtins.attrNames (lib.filterAttrs (_: count: count > 1) wgPortCounts));
 
     wgPeerEntries = lib.concatLists (lib.mapAttrsToList (hostName: host:
-      map (peer: {
-        source = hostName;
-        target = peer.name or "";
-        endpoint = peer.endpoint or null;
-      })
-      (wgDirectPeersOf host))
-    wgLanHosts);
+        map (peer: {
+          source = hostName;
+          target = peer.name or "";
+          endpoint = peer.endpoint or null;
+        })
+        (wgDirectPeersOf host))
+      wgLanHosts);
 
-    wgPeerFailures = lib.concatMap (entry: let
-      targetHost = wgLanHosts.${entry.target} or null;
-      targetPort =
-        if targetHost != null
-        then targetHost.config.networking.wireguard.interfaces.hoenn.listenPort
-        else null;
-      targetPeerNames =
-        if targetHost != null
-        then map (peer: peer.name or "") (wgDirectPeersOf targetHost)
-        else [];
-      endpointParts =
-        if entry.endpoint != null
-        then lib.splitString ":" entry.endpoint
-        else [];
-      endpointPort =
-        if endpointParts != []
-        then lib.last endpointParts
-        else null;
-    in
-      if targetHost == null
-      then ["${entry.source}: direct WireGuard LAN peer ${entry.target} is not a LAN host"]
-      else
-        (lib.optional (!(builtins.elem entry.source targetPeerNames))
-          "${entry.source}: direct WireGuard LAN peer ${entry.target} does not peer back")
-        ++ (lib.optional (entry.endpoint != null && endpointPort != toString targetPort)
-          "${entry.source}: WireGuard endpoint ${entry.endpoint} for ${entry.target} does not match listenPort ${toString targetPort}"))
-    wgPeerEntries;
+    wgPeerFailures =
+      lib.concatMap (entry: let
+        targetHost = wgLanHosts.${entry.target} or null;
+        targetPort =
+          if targetHost != null
+          then targetHost.config.networking.wireguard.interfaces.hoenn.listenPort
+          else null;
+        targetPeerNames =
+          if targetHost != null
+          then map (peer: peer.name or "") (wgDirectPeersOf targetHost)
+          else [];
+        endpointParts =
+          if entry.endpoint != null
+          then lib.splitString ":" entry.endpoint
+          else [];
+        endpointPort =
+          if endpointParts != []
+          then lib.last endpointParts
+          else null;
+      in
+        if targetHost == null
+        then ["${entry.source}: direct WireGuard LAN peer ${entry.target} is not a LAN host"]
+        else
+          (lib.optional (!(builtins.elem entry.source targetPeerNames))
+            "${entry.source}: direct WireGuard LAN peer ${entry.target} does not peer back")
+          ++ (lib.optional (entry.endpoint != null && endpointPort != toString targetPort)
+            "${entry.source}: WireGuard endpoint ${entry.endpoint} for ${entry.target} does not match listenPort ${toString targetPort}"))
+      wgPeerEntries;
 
     wgEndpointsByTarget =
       lib.foldl' (
@@ -568,9 +570,9 @@
       || (svc.serviceConfig.ExecStart or null) != null
       || (svc.startCommand or null) != null;
     stubServiceFailures = lib.concatLists (lib.mapAttrsToList (svcName: svc:
-      lib.optional (!(builtins.elem svcName upstreamServiceNames) && !isRunnableService svc)
-      "${prefix}: systemd.services.${svcName} has no ExecStart/script (unguarded override of disabled service?)")
-    addedServices);
+        lib.optional (!(builtins.elem svcName upstreamServiceNames) && !isRunnableService svc)
+        "${prefix}: systemd.services.${svcName} has no ExecStart/script (unguarded override of disabled service?)")
+      addedServices);
 
     unitExists = unit:
       if lib.hasSuffix ".service" unit
@@ -581,32 +583,33 @@
 
     referencedUnits = lib.unique (
       lib.concatLists (lib.mapAttrsToList (_: svc:
-        (svc.after or [])
-        ++ (svc.before or [])
-        ++ (svc.requires or [])
-        ++ (svc.wants or [])
-        ++ (svc.bindsTo or [])
-        ++ (svc.partOf or []))
-      addedServices)
+          (svc.after or [])
+          ++ (svc.before or [])
+          ++ (svc.requires or [])
+          ++ (svc.wants or [])
+          ++ (svc.bindsTo or [])
+          ++ (svc.partOf or []))
+        addedServices)
       ++ lib.concatLists (lib.mapAttrsToList (_: fs:
-        lib.concatMap (opt:
-          if lib.hasPrefix "x-systemd.after=" opt
-          then [(lib.removePrefix "x-systemd.after=" opt)]
-          else if lib.hasPrefix "x-systemd.requires=" opt
-          then [(lib.removePrefix "x-systemd.requires=" opt)]
-          else [])
-        (fs.options or []))
-      cfg.fileSystems)
+          lib.concatMap (opt:
+            if lib.hasPrefix "x-systemd.after=" opt
+            then [(lib.removePrefix "x-systemd.after=" opt)]
+            else if lib.hasPrefix "x-systemd.requires=" opt
+            then [(lib.removePrefix "x-systemd.requires=" opt)]
+            else [])
+          (fs.options or []))
+        cfg.fileSystems)
     );
     danglingUnitFailures =
       map (unit: "${prefix}: references systemd unit ${unit} which is not enabled in standalone evaluation")
       (builtins.filter (unit: builtins.elem unit optionalRepoUnits && !(unitExists unit)) referencedUnits);
 
-    hasAuthorizedKeys = lib.any (user:
-      (user.openssh.authorizedKeys.keyFiles or [])
-      != []
-      || (user.openssh.authorizedKeys.keys or []) != [])
-    (builtins.attrValues cfg.users.users);
+    hasAuthorizedKeys =
+      lib.any (user:
+        (user.openssh.authorizedKeys.keyFiles or [])
+        != []
+        || (user.openssh.authorizedKeys.keys or []) != [])
+      (builtins.attrValues cfg.users.users);
     hasFishUser =
       lib.any (user: (user.shell or null) != null && (user.shell.pname or "") == "fish")
       (builtins.attrValues cfg.users.users);
@@ -616,23 +619,23 @@
       then cfg.environment.etc."alloy/config.alloy".text or ""
       else "";
     execText = lib.concatStringsSep "\n" (lib.concatLists (lib.mapAttrsToList (_: svc: let
-      execStart = svc.serviceConfig.ExecStart or null;
-      execStrings =
-        if builtins.isList execStart
-        then execStart
-        else if builtins.isString execStart
-        then [execStart]
-        else [];
-      stateDir = svc.serviceConfig.StateDirectory or null;
-      stateStrings =
-        if builtins.isList stateDir
-        then stateDir
-        else if builtins.isString stateDir
-        then [stateDir]
-        else [];
-    in
-      execStrings ++ stateStrings ++ (svc.serviceConfig.ReadWritePaths or []) ++ lib.optional ((svc.script or "") != "") svc.script)
-    addedServices));
+        execStart = svc.serviceConfig.ExecStart or null;
+        execStrings =
+          if builtins.isList execStart
+          then execStart
+          else if builtins.isString execStart
+          then [execStart]
+          else [];
+        stateDir = svc.serviceConfig.StateDirectory or null;
+        stateStrings =
+          if builtins.isList stateDir
+          then stateDir
+          else if builtins.isString stateDir
+          then [stateDir]
+          else [];
+      in
+        execStrings ++ stateStrings ++ (svc.serviceConfig.ReadWritePaths or []) ++ lib.optional ((svc.script or "") != "") svc.script)
+      addedServices));
 
     metricsBaseName =
       if metricsDir == null
@@ -725,11 +728,12 @@
       }).config;
 
     failedAssertions = map (entry: "${prefix}: assertion failed: ${entry.message}") (builtins.filter (entry: !entry.assertion) cfg.assertions);
-    hasAuthorizedKeys = lib.any (user:
-      (user.openssh.authorizedKeys.keyFiles or [])
-      != []
-      || (user.openssh.authorizedKeys.keys or []) != [])
-    (builtins.attrValues cfg.users.users);
+    hasAuthorizedKeys =
+      lib.any (user:
+        (user.openssh.authorizedKeys.keyFiles or [])
+        != []
+        || (user.openssh.authorizedKeys.keys or []) != [])
+      (builtins.attrValues cfg.users.users);
     brewNames = map (brew: brew.name) (cfg.homebrew.brews or []);
     machinesText =
       if cfg.environment.etc ? "nix/machines" && (cfg.environment.etc."nix/machines".enable or true)
@@ -861,9 +865,9 @@
       || (svc.startCommand or null) != null;
   in
     lib.concatLists (lib.mapAttrsToList (svcName: svc:
-      lib.optional (!(builtins.elem svcName upstreamServiceNames) && !isRunnableService svc)
-      "${prefix}: systemd.services.${svcName} has no ExecStart/script (unguarded override of disabled service?)")
-    addedServices);
+        lib.optional (!(builtins.elem svcName upstreamServiceNames) && !isRunnableService svc)
+        "${prefix}: systemd.services.${svcName} has no ExecStart/script (unguarded override of disabled service?)")
+      addedServices);
 
   moduleIsolationFailures =
     lib.concatMap checkNixosModuleIsolation (featureNamesFor "nixosModules")
