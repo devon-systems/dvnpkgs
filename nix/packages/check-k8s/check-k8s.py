@@ -76,6 +76,7 @@ class ChartRenderContext:
     temporary: Path
     kubernetes_version: str
     ancestors: Ancestors
+    offline: bool = False
 
 
 def render(*command: str) -> list[Document]:
@@ -374,7 +375,7 @@ def render_charts(context: ChartRenderContext, targets: Targets) -> None:
                     raise ValueError(
                         f"{owner}: {'/'.join(key)} requires dependency {producer}"
                     )
-                if source["kind"] == "HelmRepository":
+                if source["kind"] == "HelmRepository" and not context.offline:
                     found, error = chart_version_exists(
                         repositories[key[1:]], chart["chart"], chart["version"]
                     )
@@ -385,7 +386,8 @@ def render_charts(context: ChartRenderContext, targets: Targets) -> None:
                         )
             if source.get("kind") != "GitRepository":
                 if (
-                    source.get("kind") == "HelmRepository"
+                    not context.offline
+                    and source.get("kind") == "HelmRepository"
                     and chart.get("chart") == "tailscale-operator"
                 ):
                     repository_key = (
@@ -415,11 +417,19 @@ def render_charts(context: ChartRenderContext, targets: Targets) -> None:
                     f"{owner}: local Helm valuesFrom rendering is unsupported"
                 )
             name = spec.get("releaseName", resource["metadata"]["name"])
-            namespace = spec.get("targetNamespace", resource["metadata"]["namespace"])
+            namespace = (
+                spec.get("targetNamespace")
+                or resource["metadata"].get("namespace")
+                or "default"
+            )
             values = temporary / "values.yaml"
             values.write_text(yaml.safe_dump(spec.get("values", {})))
             chart_path = local_path(root, chart["chart"])
             print(f"Rendering local Helm release {namespace}/{name}", flush=True)
+            subprocess.run(
+                ["helm", "lint", str(chart_path), "--values", str(values)],
+                check=True,
+            )
             rendered = render(
                 "helm",
                 "template",
@@ -435,7 +445,9 @@ def render_charts(context: ChartRenderContext, targets: Targets) -> None:
             for document in rendered:
                 # Helm applies the release namespace when the template omits it.
                 if document.get("kind") not in CLUSTER_SCOPED:
-                    document["metadata"].setdefault("namespace", namespace)
+                    document.setdefault("metadata", {}).setdefault(
+                        "namespace", namespace
+                    )
             target["documents"].extend(rendered)
 
 
@@ -821,16 +833,49 @@ def validate_schemas(targets: Targets, temporary: Path, version: str) -> None:
     )
 
 
+def write_rendered_targets(targets: Targets, output_dir: Path) -> None:
+    """Write one combined YAML file per Flux target for downstream policy checks."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name in sorted(targets):
+        destination = output_dir / f"{name}.yaml"
+        destination.write_text(
+            yaml.safe_dump_all(targets[name]["documents"], sort_keys=False),
+            encoding="utf-8",
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kubernetes-version", required=True)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--flux-bundle-only",
         action="store_true",
         help="Only compare the Flux installation with its declared release",
     )
+    mode.add_argument(
+        "--render-dir",
+        type=Path,
+        help="Render Flux targets and local Helm charts offline into a directory",
+    )
     args = parser.parse_args()
     root = Path.cwd().resolve()
+    if args.render_dir is not None:
+        targets, declarations = discover(root)
+        ancestors = dependency_order(declarations)
+        with tempfile.TemporaryDirectory(prefix="check-k8s-") as temporary_directory:
+            render_charts(
+                ChartRenderContext(
+                    root=root,
+                    temporary=Path(temporary_directory),
+                    kubernetes_version=args.kubernetes_version,
+                    ancestors=ancestors,
+                    offline=True,
+                ),
+                targets,
+            )
+        write_rendered_targets(targets, args.render_dir)
+        return
     check_flux_bundle(root)
     if args.flux_bundle_only:
         return

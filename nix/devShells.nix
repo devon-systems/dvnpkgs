@@ -4,6 +4,7 @@ _: {
       packages = [
         pkgs.gh
         pkgs.git
+        pkgs.go
         pkgs.jq
         pkgs.just
         pkgs.nixd

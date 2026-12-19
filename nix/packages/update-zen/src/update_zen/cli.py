@@ -1,13 +1,14 @@
 """Parse command-line arguments and report the pin update."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 
 import httpx
 
 from .models import SourcePin
-from .updater import fetch_next_pin, write_pin
+from .updater import build_report, fetch_next_pin, write_pin
 
 
 def main() -> None:
@@ -24,6 +25,11 @@ def main() -> None:
         action="store_true",
         help="Validate the next release without changing the pin",
     )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        help="Write pin changes and upstream release notes as JSON",
+    )
     arguments = parser.parse_args()
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     try:
@@ -33,16 +39,23 @@ def main() -> None:
             follow_redirects=True,
             headers={"User-Agent": "update-zen"},
         ) as client:
-            updated = fetch_next_pin(client, current, token)
+            result = fetch_next_pin(client, current, token)
+        updated = result.pin
+        if arguments.check:
+            print(updated.model_dump_json(by_alias=True, indent=2))
+            return
         if updated == current:
             print(f"Zen {current.version} is current")
-        elif arguments.check:
-            print(updated.model_dump_json(by_alias=True, indent=2))
         else:
             write_pin(arguments.sources, updated)
             print(
                 f"Updated Zen {current.version} -> {updated.version}, "
                 f"Firefox {updated.firefox_version}"
+            )
+        if arguments.report is not None:
+            arguments.report.write_text(
+                json.dumps(build_report(current, updated, result.release)) + "\n",
+                encoding="utf-8",
             )
     except (OSError, ValueError, httpx.HTTPError) as error:
         message = str(error) or type(error).__name__

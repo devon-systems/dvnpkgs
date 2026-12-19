@@ -46,6 +46,8 @@ class Release(BaseModel):
     """A GitHub release and its assets."""
 
     tag_name: ZenVersion
+    html_url: HttpUrl
+    body: str | None = None
     draft: Literal[False]
     prerelease: Literal[False]
     assets: list[ReleaseAsset]

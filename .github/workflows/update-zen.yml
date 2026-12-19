@@ -17,5 +17,5 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     with:
       package: zen-browser
-      command: bash scripts/update-zen.sh
+      command: nix run .#update-zen -- --report "$RUNNER_TEMP/update-pr.json"
       paths: nix/packages/zen-browser/sources.json
