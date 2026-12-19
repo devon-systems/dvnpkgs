@@ -4,7 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     import-tree.url = "github:denful/import-tree";
-    flake-parts.url = "github:hercules-ci/flake-parts";
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
 
     nix-wrapper-modules = {
       url = "github:BirdeeHub/nix-wrapper-modules";
@@ -46,8 +49,8 @@
   nixConfig = {
     accept-flake-config = true;
     extra-substituters = [
-      "https://cache.numtide.com"
-      "https://install.determinate.systems"
+      "https://cache.numtide.com?priority=50"
+      "https://install.determinate.systems?priority=50"
       "https://alyraffauf.cachix.org"
       "https://nix-community.cachix.org"
       "https://switchyard.cachix.org"
