@@ -3,7 +3,11 @@
   lib,
   ...
 }: {
-  perSystem = {pkgs, ...}: {
+  perSystem = {
+    pkgs,
+    system,
+    ...
+  }: {
     packages.tmux = inputs.nix-wrapper-modules.wrappers.tmux.wrap {
       inherit pkgs;
 
@@ -63,7 +67,7 @@
               pkgs.ripgrep
               pkgs.zoxide
             ]
-            ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [pkgs.upower]
+            ++ lib.optionals (lib.hasSuffix "-linux" system) [pkgs.upower]
           ))
         ]
       ];

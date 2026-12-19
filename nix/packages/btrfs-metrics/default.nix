@@ -1,5 +1,9 @@
 {lib, ...}: {
-  perSystem = {pkgs, ...}: {
+  perSystem = {
+    pkgs,
+    system,
+    ...
+  }: {
     checks.btrfs-metrics-quality =
       pkgs.runCommand "btrfs-metrics-quality" {
         nativeBuildInputs = [pkgs.ruff pkgs.ty];
@@ -10,7 +14,7 @@
         ty check --python-version 3.13 btrfs-metrics.py
         touch "$out"
       '';
-    packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    packages = lib.optionalAttrs (lib.hasSuffix "-linux" system) {
       btrfs-metrics = pkgs.writeShellApplication {
         name = "btrfs-metrics";
         runtimeInputs = [pkgs.python3];
