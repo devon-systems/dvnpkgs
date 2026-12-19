@@ -1,5 +1,22 @@
 package main
 
+build_workflow := ".github/workflows/build-nix.yml"
+
+platform_specs := {
+	"nixos": {
+		"runner": "ubuntu-latest",
+		"pattern": `\.#nixosConfigurations\.([a-zA-Z0-9_-]+)\.config\.system\.build\.toplevel`,
+	},
+	"darwin": {
+		"runner": "macos-latest",
+		"pattern": `\.#darwinConfigurations\.([a-zA-Z0-9_-]+)\.config\.system\.build\.toplevel`,
+	},
+	"system-manager": {
+		"runner": "ubuntu-latest",
+		"pattern": `\.#systemConfigs\.([a-zA-Z0-9_-]+)`,
+	},
+}
+
 required_nix_config_keys := [
 	"connect-timeout",
 	"download-buffer-size",
@@ -7,6 +24,15 @@ required_nix_config_keys := [
 ]
 
 workflow_path(path) := trim_prefix(path, "./")
+
+any_workflow_at(path) if {
+	some item in input
+	workflow_path(item.path) == path
+}
+
+has_ci_hosts if {
+	is_object(data.ci)
+}
 
 installs_nix(job) if {
 	some step in object.get(job, "steps", [])
@@ -72,6 +98,73 @@ caches_eval_cache(job) if {
 	some step in object.get(job, "steps", [])
 	startswith(object.get(step, "uses", ""), "actions/cache@")
 	contains(object.get(object.get(step, "with", {}), "path", ""), "eval-cache-v*")
+}
+
+invokes_planner(step) if {
+	contains(object.get(step, "run", ""), "scripts/ci-plan.py")
+}
+
+invokes_planner(step) if {
+	contains(object.get(step, "run", ""), "dvn-ci-plan")
+}
+
+planner_workflows := {workflow_path(item.path) |
+	some item in input
+	some _, job in object.get(item.contents, "jobs", {})
+	some step in object.get(job, "steps", [])
+	invokes_planner(step)
+}
+
+deny contains msg if {
+	has_ci_hosts
+	not any_workflow_at(build_workflow)
+	msg := sprintf("%s: missing consolidated Nix build workflow", [build_workflow])
+}
+
+expected_plan_outputs := {host |
+	some platform, hosts in data.ci
+	platform_specs[platform]
+	some host in hosts
+} | {"devshell"}
+
+deny contains msg if {
+	has_ci_hosts
+	some item in input
+	path := workflow_path(item.path)
+	path == build_workflow
+	plan_outputs := {name | some name, _ in object.get(object.get(item.contents.jobs, "plan", {}), "outputs", {})}
+	plan_outputs != expected_plan_outputs
+	msg := sprintf("%s: plan outputs missing %v, extra %v", [path, expected_plan_outputs - plan_outputs, plan_outputs - expected_plan_outputs])
+}
+
+built_hosts(jobs, platform) := {host |
+	spec := platform_specs[platform]
+	some job_name, job in jobs
+	startswith(job_name, "build-")
+	object.get(job, "runs-on", "") == spec.runner
+	some step in object.get(job, "steps", [])
+	script := object.get(step, "run", "")
+	some match in regex.find_all_string_submatch_n(spec.pattern, script, -1)
+	host := match[1]
+}
+
+deny contains msg if {
+	has_ci_hosts
+	some item in input
+	path := workflow_path(item.path)
+	path == build_workflow
+	some platform, hosts in data.ci
+	platform_specs[platform]
+	expected := {host | some host in hosts}
+	actual := built_hosts(object.get(item.contents, "jobs", {}), platform)
+	actual != expected
+	msg := sprintf("%s: %s build targets missing %v, extra %v", [path, platform, expected - actual, actual - expected])
+}
+
+deny contains msg if {
+	has_ci_hosts
+	count(planner_workflows) > 1
+	msg := sprintf("expected at most one workflow invoking ci-plan, found %v", [planner_workflows])
 }
 
 deny contains msg if {

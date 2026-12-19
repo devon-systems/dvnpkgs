@@ -5,14 +5,6 @@
     system,
     ...
   }: let
-    isLinux = lib.hasSuffix "-linux" system;
-    ciPolicySource = lib.fileset.toSource {
-      root = ../.;
-      fileset = lib.fileset.unions [
-        ../.github/workflows
-        ../policy/ci
-      ];
-    };
     astGrepSource = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [
@@ -25,18 +17,10 @@
       fileset = ../scripts;
     };
   in {
-    checks.ci-policy =
-      pkgs.runCommand "ci-policy" {
-        nativeBuildInputs =
-          [pkgs.conftest]
-          ++ lib.optional isLinux pkgs.zizmor;
-      } ''
-        cd ${ciPolicySource}
-        conftest verify --policy policy/ci
-        conftest test --combine --policy policy/ci .github/workflows/*.yml
-        ${lib.optionalString isLinux "zizmor --offline .github/workflows"}
-        touch "$out"
-      '';
+    checks.ci-policy = inputs.dvnpkgs.lib.hygiene.mkCiPolicyCheck {
+      inherit lib pkgs system;
+      workflowsDir = ../.github/workflows;
+    };
 
     checks.ast-grep = inputs.dvnpkgs.lib.hygiene.mkAstGrepCheck {
       inherit lib pkgs;

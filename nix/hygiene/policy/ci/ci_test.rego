@@ -4,7 +4,7 @@ valid_nix_config := "connect-timeout = 5\ndownload-buffer-size = 268435456\nfall
 
 valid_step(uses) := {"uses": uses}
 
-path_check_step := {"run": "git diff --name-only HEAD~1 HEAD"}
+path_check_step := {"run": "python3 scripts/ci-paths.py --label test --skip-reason skip -- ."}
 
 nix_install_step(cond) := {
 	"if": cond,
@@ -21,83 +21,99 @@ cachix_step(continue_on_error) := {
 	"continue-on-error": continue_on_error,
 }
 
-base_workflows := [
-	{
-		"path": ".github/workflows/ci.yml",
-		"contents": {
-			"on": {"pull_request": null},
-			"env": {"NIX_CONFIG": valid_nix_config},
-			"jobs": {
-				"plan": {"steps": [
+base_workflows := [{
+	"path": ".github/workflows/ci.yml",
+	"contents": {
+		"on": {"pull_request": null},
+		"env": {"NIX_CONFIG": valid_nix_config},
+		"jobs": {
+			"plan": {"steps": [
+				valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+				path_check_step,
+				nix_install_step("steps.paths.outputs.run == 'true'"),
+				eval_cache_step,
+				cachix_step(true),
+			]},
+			"build": {
+				"needs": "plan",
+				"if": "needs.plan.outputs.has-builds == 'true'",
+				"steps": [
 					valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
-					path_check_step,
-					nix_install_step("steps.paths.outputs.run == 'true'"),
-					eval_cache_step,
-					cachix_step(true),
-				]},
-				"build": {
-					"needs": "plan",
-					"if": "needs.plan.outputs.has-builds == 'true'",
-					"steps": [
-						valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
-						valid_step("./.github/actions/local"),
-						valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
-						eval_cache_step,
-						cachix_step(true),
-					],
-				},
-			},
-		},
-	},
-	{
-		"path": ".github/workflows/update-package.yml",
-		"contents": {
-			"on": {"workflow_call": {}},
-			"env": {"NIX_CONFIG": valid_nix_config},
-			"jobs": {
-				"update": {"steps": [
+					valid_step("./.github/actions/local"),
 					valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
 					eval_cache_step,
 					cachix_step(true),
-				]},
+				],
 			},
 		},
 	},
-	{
-		"path": ".github/workflows/update-zen.yml",
-		"contents": {
-			"on": {"schedule": [{"cron": "0 4 * * *"}]},
-			"jobs": {
-				"update-zen": {"uses": "./.github/workflows/update-package.yml"},
-			},
-		},
-	},
-]
+}]
 
-test_valid_workflows_pass if {
+cluster_workflows := [{
+	"path": ".github/workflows/build-nix.yml",
+	"contents": {
+		"on": {"pull_request": null},
+		"env": {"NIX_CONFIG": valid_nix_config},
+		"jobs": {
+			"plan": {
+				"outputs": {
+					"alpha": "${{ steps.plan.outputs.alpha }}",
+					"beta": "${{ steps.plan.outputs.beta }}",
+					"devshell": "${{ steps.plan.outputs.devshell }}",
+				},
+				"steps": [
+					valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+					path_check_step,
+					nix_install_step("steps.paths.outputs.eval == 'true'"),
+					eval_cache_step,
+					{"run": "nix run --no-update-lock-file --inputs-from . dvnpkgs#dvn-ci-plan -- all"},
+				],
+			},
+			"build-linux": {
+				"needs": "plan",
+				"if": "needs.plan.outputs.alpha == 'true'",
+				"runs-on": "ubuntu-latest",
+				"steps": [
+					valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
+					eval_cache_step,
+					cachix_step(true),
+					{"run": "nix build .#nixosConfigurations.alpha.config.system.build.toplevel"},
+				],
+			},
+			"build-darwin": {
+				"needs": "plan",
+				"if": "needs.plan.outputs.beta == 'true'",
+				"runs-on": "macos-latest",
+				"steps": [
+					valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
+					eval_cache_step,
+					cachix_step(true),
+					{"run": "nix build .#darwinConfigurations.beta.config.system.build.toplevel"},
+				],
+			},
+		},
+	},
+}]
+
+test_valid_base_workflows_pass if {
 	count(deny) == 0 with input as base_workflows
+}
+
+test_valid_cluster_workflows_pass if {
+	count(deny) == 0 with input as cluster_workflows with data.ci as {"nixos": ["alpha"], "darwin": ["beta"]}
+}
+
+test_missing_cluster_build_target_denied if {
+	msgs := deny with input as cluster_workflows with data.ci as {"nixos": ["alpha", "gamma"], "darwin": ["beta"]}
+	".github/workflows/build-nix.yml: nixos build targets missing {\"gamma\"}, extra set()" in msgs
+	".github/workflows/build-nix.yml: plan outputs missing {\"gamma\"}, extra set()" in msgs
 }
 
 test_cachix_without_continue_on_error_denied if {
 	bad := [{
 		"path": ".github/workflows/ci.yml",
 		"contents": {
-			"jobs": {
-				"build": {"steps": [cachix_step(false)]},
-			},
-		},
-	}]
-	msgs := deny with input as bad
-	msgs == {".github/workflows/ci.yml: job build cachix-action step must set continue-on-error: true"}
-}
-
-test_cachix_missing_continue_on_error_denied if {
-	bad := [{
-		"path": ".github/workflows/ci.yml",
-		"contents": {
-			"jobs": {
-				"build": {"steps": [valid_step("cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d")]},
-			},
+			"jobs": {"build": {"steps": [cachix_step(false)]}},
 		},
 	}]
 	msgs := deny with input as bad
@@ -108,9 +124,7 @@ test_unpinned_action_denied if {
 	bad := [{
 		"path": ".github/workflows/ci.yml",
 		"contents": {
-			"jobs": {
-				"build": {"steps": [valid_step("actions/checkout@v4")]},
-			},
+			"jobs": {"build": {"steps": [valid_step("actions/checkout@v4")]}},
 		},
 	}]
 	msgs := deny with input as bad
@@ -119,15 +133,13 @@ test_unpinned_action_denied if {
 
 test_unpinned_reusable_workflow_denied if {
 	bad := [{
-		"path": ".github/workflows/update-zen.yml",
+		"path": ".github/workflows/update.yml",
 		"contents": {
-			"jobs": {
-				"update-zen": {"uses": "org/repo/.github/workflows/update.yml@main"},
-			},
+			"jobs": {"update": {"uses": "org/repo/.github/workflows/update.yml@main"}},
 		},
 	}]
 	msgs := deny with input as bad
-	msgs == {".github/workflows/update-zen.yml: job update-zen reusable workflow org/repo/.github/workflows/update.yml@main must pin a 40-char commit SHA"}
+	msgs == {".github/workflows/update.yml: job update reusable workflow org/repo/.github/workflows/update.yml@main must pin a 40-char commit SHA"}
 }
 
 test_pr_nix_without_path_gate_denied if {

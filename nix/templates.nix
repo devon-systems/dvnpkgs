@@ -35,7 +35,6 @@
     system,
     ...
   }: let
-    isLinux = lib.hasSuffix "-linux" system;
     templateSpecs = {
       default = {
         dir = ../templates/default;
@@ -59,12 +58,9 @@
         root = spec.dir;
         fileset = spec.dir + "/scripts";
       };
-      ciPolicySource = lib.fileset.toSource {
-        root = spec.dir;
-        fileset = lib.fileset.unions [
-          (spec.dir + "/.github/workflows")
-          (spec.dir + "/policy/ci")
-        ];
+      ciPolicy = self.lib.hygiene.mkCiPolicyCheck {
+        inherit lib pkgs system;
+        workflowsDir = spec.dir + "/.github/workflows";
       };
       astGrep = self.lib.hygiene.mkAstGrepCheck {
         inherit lib pkgs;
@@ -81,20 +77,13 @@
       };
     in
       pkgs.runCommand "template-${name}-hygiene" {
-        nativeBuildInputs =
-          [pkgs.conftest]
-          ++ lib.optional isLinux pkgs.zizmor;
         # Force evaluation and build of the shared hygiene sub-checks.
-        subChecks = [astGrep scriptsTypecheck substituterHygiene];
+        subChecks = [astGrep ciPolicy scriptsTypecheck substituterHygiene];
       } ''
         cmp -s ${../STYLE.md} ${spec.dir + "/STYLE.md"} || {
           echo "templates/${name}/STYLE.md drifted from STYLE.md" >&2
           exit 1
         }
-        cd ${ciPolicySource}
-        conftest verify --policy policy/ci
-        conftest test --combine --policy policy/ci .github/workflows/*.yml
-        ${lib.optionalString isLinux "zizmor --offline .github/workflows"}
         touch "$out"
       '';
 
