@@ -13,7 +13,10 @@ nix_install_step(cond) := {
 
 eval_cache_step := {
 	"uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
-	"with": {"path": "~/.cache/nix/eval-cache-v*"},
+	"with": {
+		"path": "~/.cache/nix/eval-cache-v*",
+		"key": "nix-eval-v2-${{ github.workflow }}-${{ runner.os }}-${{ hashFiles('flake.lock') }}",
+	},
 }
 
 cachix_step(continue_on_error) := {
@@ -193,4 +196,38 @@ test_nix_workflow_without_nix_config_tuning_denied if {
 		".github/workflows/ci.yml: workflow env.NIX_CONFIG must set download-buffer-size",
 		".github/workflows/ci.yml: workflow env.NIX_CONFIG must set fallback",
 	}
+}
+
+test_shared_setup_nix_and_ci_paths_pass if {
+	ok := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+				valid_step("devon-systems/.github/actions/ci-paths@de50e91b14b9298d76f2ec0b9113d0ab5703801a"),
+				{
+					"if": "steps.paths.outputs.run == 'true'",
+					"uses": "devon-systems/.github/actions/setup-nix@de50e91b14b9298d76f2ec0b9113d0ab5703801a",
+				},
+			]}},
+		},
+	}]
+	count(deny) == 0 with input as ok
+}
+
+test_shared_setup_nix_without_path_gate_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				valid_step("devon-systems/.github/actions/setup-nix@de50e91b14b9298d76f2ec0b9113d0ab5703801a"),
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {".github/workflows/ci.yml: job plan installs Nix on pull_request without a path gate"}
 }

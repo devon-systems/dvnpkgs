@@ -34,9 +34,21 @@ has_ci_hosts if {
 	is_object(data.ci)
 }
 
+uses_setup_nix(step) if {
+	startswith(object.get(step, "uses", ""), "devon-systems/.github/actions/setup-nix@")
+}
+
+step_installs_nix(step) if {
+	startswith(object.get(step, "uses", ""), "DeterminateSystems/nix-installer-action@")
+}
+
+step_installs_nix(step) if {
+	uses_setup_nix(step)
+}
+
 installs_nix(job) if {
 	some step in object.get(job, "steps", [])
-	startswith(object.get(step, "uses", ""), "DeterminateSystems/nix-installer-action@")
+	step_installs_nix(step)
 }
 
 workflow_installs_nix(contents) if {
@@ -65,6 +77,10 @@ step_checks_paths(step) if {
 	contains(object.get(step, "run", ""), "git diff --name-only")
 }
 
+step_checks_paths(step) if {
+	startswith(object.get(step, "uses", ""), "devon-systems/.github/actions/ci-paths@")
+}
+
 job_has_path_check(job) if {
 	some step in object.get(job, "steps", [])
 	step_checks_paths(step)
@@ -83,7 +99,7 @@ nix_install_gated_in_job(job) if {
 	some check_idx, check_step in steps
 	step_checks_paths(check_step)
 	some install_idx, install_step in steps
-	startswith(object.get(install_step, "uses", ""), "DeterminateSystems/nix-installer-action@")
+	step_installs_nix(install_step)
 	check_idx < install_idx
 	object.get(install_step, "if", "") != ""
 }
@@ -94,10 +110,19 @@ nix_install_gated_by_needs(jobs, job) if {
 	job_has_path_check(object.get(jobs, dep, {}))
 }
 
-caches_eval_cache(job) if {
-	some step in object.get(job, "steps", [])
+step_caches_eval_cache(step) if {
 	startswith(object.get(step, "uses", ""), "actions/cache@")
 	contains(object.get(object.get(step, "with", {}), "path", ""), "eval-cache-v*")
+}
+
+caches_eval_cache(job) if {
+	some step in object.get(job, "steps", [])
+	step_caches_eval_cache(step)
+}
+
+caches_eval_cache(job) if {
+	some step in object.get(job, "steps", [])
+	uses_setup_nix(step)
 }
 
 invokes_planner(step) if {
