@@ -88,9 +88,12 @@
       '';
 
     templateChecks = lib.mapAttrs mkTemplateChecks templateSpecs;
+    isLinux = lib.hasSuffix "-linux" system;
   in {
-    checks.templates = pkgs.runCommand "templates-hygiene" {
-      subChecks = builtins.attrValues templateChecks;
-    } ''touch "$out"'';
+    checks = lib.optionalAttrs isLinux {
+      templates = pkgs.runCommand "templates-hygiene" {
+        subChecks = builtins.attrValues templateChecks;
+      } ''touch "$out"'';
+    };
   };
 }

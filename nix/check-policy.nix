@@ -5,6 +5,7 @@
     system,
     ...
   }: let
+    isLinux = lib.hasSuffix "-linux" system;
     astGrepSource = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [
@@ -17,20 +18,22 @@
       fileset = ../scripts;
     };
   in {
-    checks.ci-policy = self.lib.hygiene.mkCiPolicyCheck {
-      inherit lib pkgs system;
-      workflowsDir = ../.github/workflows;
-    };
+    checks = lib.optionalAttrs isLinux {
+      ci-policy = self.lib.hygiene.mkCiPolicyCheck {
+        inherit lib pkgs system;
+        workflowsDir = ../.github/workflows;
+      };
 
-    checks.ast-grep = self.lib.hygiene.mkAstGrepCheck {
-      inherit lib pkgs;
-      src = astGrepSource;
-      profiles = ["core"];
-    };
+      ast-grep = self.lib.hygiene.mkAstGrepCheck {
+        inherit lib pkgs;
+        src = astGrepSource;
+        profiles = ["core"];
+      };
 
-    checks.scripts-typecheck = self.lib.hygiene.mkScriptsTypecheck {
-      inherit lib pkgs;
-      src = scriptsSource;
+      scripts-typecheck = self.lib.hygiene.mkScriptsTypecheck {
+        inherit lib pkgs;
+        src = scriptsSource;
+      };
     };
   };
 }

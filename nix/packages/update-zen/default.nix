@@ -6,8 +6,10 @@
   perSystem = {
     config,
     pkgs,
+    system,
     ...
   }: let
+    isLinux = lib.hasSuffix "-linux" system;
     workspace = inputs.uv2nix.lib.workspace.loadWorkspace {workspaceRoot = ./.;};
     pythonSet =
       (pkgs.callPackage inputs.pyproject-nix.build.packages {python = pkgs.python3;}).overrideScope
@@ -23,9 +25,11 @@
       program = "${config.packages.update-zen}/bin/update-zen";
     };
 
-    checks.update-zen = pkgs.runCommand "update-zen-check" {nativeBuildInputs = [pkgs.ty];} ''
-      ty check --project ${./.} --python ${config.packages.update-zen}/bin/python
-      touch "$out"
-    '';
+    checks = lib.optionalAttrs isLinux {
+      update-zen = pkgs.runCommand "update-zen-check" {nativeBuildInputs = [pkgs.ty];} ''
+        ty check --project ${./.} --python ${config.packages.update-zen}/bin/python
+        touch "$out"
+      '';
+    };
   };
 }
