@@ -1,6 +1,20 @@
 package main
 
+valid_nix_config := "connect-timeout = 5\ndownload-buffer-size = 268435456\nfallback = true\n"
+
 valid_step(uses) := {"uses": uses}
+
+path_check_step := {"run": "git diff --name-only HEAD~1 HEAD"}
+
+nix_install_step(cond) := {
+	"if": cond,
+	"uses": "DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa",
+}
+
+eval_cache_step := {
+	"uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+	"with": {"path": "~/.cache/nix/eval-cache-v*"},
+}
 
 cachix_step(continue_on_error) := {
 	"uses": "cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d",
@@ -11,10 +25,39 @@ base_workflows := [
 	{
 		"path": ".github/workflows/ci.yml",
 		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
 			"jobs": {
-				"build": {"steps": [
+				"plan": {"steps": [
 					valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
-					valid_step("./.github/actions/local"),
+					path_check_step,
+					nix_install_step("steps.paths.outputs.run == 'true'"),
+					eval_cache_step,
+					cachix_step(true),
+				]},
+				"build": {
+					"needs": "plan",
+					"if": "needs.plan.outputs.has-builds == 'true'",
+					"steps": [
+						valid_step("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+						valid_step("./.github/actions/local"),
+						valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
+						eval_cache_step,
+						cachix_step(true),
+					],
+				},
+			},
+		},
+	},
+	{
+		"path": ".github/workflows/update-package.yml",
+		"contents": {
+			"on": {"workflow_call": {}},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {
+				"update": {"steps": [
+					valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
+					eval_cache_step,
 					cachix_step(true),
 				]},
 			},
@@ -23,6 +66,7 @@ base_workflows := [
 	{
 		"path": ".github/workflows/update-zen.yml",
 		"contents": {
+			"on": {"schedule": [{"cron": "0 4 * * *"}]},
 			"jobs": {
 				"update-zen": {"uses": "./.github/workflows/update-package.yml"},
 			},
@@ -84,4 +128,57 @@ test_unpinned_reusable_workflow_denied if {
 	}]
 	msgs := deny with input as bad
 	msgs == {".github/workflows/update-zen.yml: job update-zen reusable workflow org/repo/.github/workflows/update.yml@main must pin a 40-char commit SHA"}
+}
+
+test_pr_nix_without_path_gate_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				valid_step("DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa"),
+				eval_cache_step,
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {".github/workflows/ci.yml: job plan installs Nix on pull_request without a path gate"}
+}
+
+test_nix_job_without_eval_cache_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				path_check_step,
+				nix_install_step("steps.paths.outputs.run == 'true'"),
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {".github/workflows/ci.yml: job plan installs Nix and must cache ~/.cache/nix/eval-cache-v*"}
+}
+
+test_nix_workflow_without_nix_config_tuning_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": "accept-flake-config = true\n"},
+			"jobs": {"plan": {"steps": [
+				path_check_step,
+				nix_install_step("steps.paths.outputs.run == 'true'"),
+				eval_cache_step,
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {
+		".github/workflows/ci.yml: workflow env.NIX_CONFIG must set connect-timeout",
+		".github/workflows/ci.yml: workflow env.NIX_CONFIG must set download-buffer-size",
+		".github/workflows/ci.yml: workflow env.NIX_CONFIG must set fallback",
+	}
 }
