@@ -1,0 +1,20 @@
+id: no-service-inline-script
+language: nix
+severity: error
+message: Use pkgs.writeShellApplication with serviceConfig.ExecStart / ExecStartPre / ProgramArguments instead of inline systemd/launchd script or preStart blocks (which bypass shellcheck and pipefail).
+rule:
+  kind: binding
+  any:
+    - has:
+        field: attrpath
+        regex: (^|\.)(systemd\.(user\.)?services|launchd\.(daemons|user\.agents))\.[^.]+\.(script|preStart)$
+    - all:
+        - has:
+            field: attrpath
+            regex: ^(script|preStart)$
+        - inside:
+            kind: binding
+            stopBy: end
+            has:
+              field: attrpath
+              regex: (^|\.)(systemd\.(user\.)?services|launchd\.(daemons|user\.agents))(\.|$)
