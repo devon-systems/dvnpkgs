@@ -52,7 +52,7 @@ def atomic_install_private(destination: Path, content: bytes) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, destination)
+        temp_path.replace(destination)
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -76,7 +76,7 @@ def fetch_kubeconfig(
     if not CLUSTER_NAME_PATTERN.fullmatch(cluster):
         raise ValueError(f"Invalid cluster name: {cluster!r}")
     with tempfile.TemporaryDirectory(prefix="dvn-k8s-kubeconfig-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+        Path(tmp_dir).chmod(0o700)
         config_path = Path(tmp_dir) / "config"
         raw = run_capture_bytes(
             ["ssh", f"root@{host}", "cat /etc/rancher/k3s/k3s.yaml"]
@@ -146,7 +146,7 @@ def bootstrap_flux(
     )
 
     with tempfile.TemporaryDirectory(prefix="dvn-k8s-flux-") as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
+        Path(tmp_dir).chmod(0o700)
         age_path = Path(tmp_dir) / "age.agekey"
         if age_key_file.suffix.lower() in {".yaml", ".yml"}:
             age_secret = run_capture_bytes(

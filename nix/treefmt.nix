@@ -1,4 +1,4 @@
-_: {
+{self, ...}: {
   perSystem = {
     lib,
     system,
@@ -7,7 +7,11 @@ _: {
     isLinux = lib.hasSuffix "-linux" system;
   in {
     treefmt.config = {
-      settings.formatter.yamllint.excludes = ["nix/packages/check-k8s/gotk-components.yaml"];
+      settings.formatter = {
+        ruff-check.options = ["--config" "${self.lib.hygiene.ruffConfig}"];
+        ruff-format.options = ["--config" "${self.lib.hygiene.ruffConfig}"];
+        yamllint.excludes = ["nix/packages/check-k8s/gotk-components.yaml"];
+      };
       programs = {
         actionlint.enable = true;
         alejandra.enable = true;

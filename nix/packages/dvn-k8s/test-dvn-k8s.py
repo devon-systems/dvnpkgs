@@ -1,7 +1,6 @@
 """Unit tests for dvn-k8s."""
 
 import importlib.util
-import os
 import stat
 import tempfile
 import unittest
@@ -17,13 +16,13 @@ spec.loader.exec_module(dvn_k8s)
 
 
 class RemoteNormalizationTests(unittest.TestCase):
-    def test_scp_remote_normalized_to_ssh_url(self):
+    def test_scp_remote_normalized_to_ssh_url(self) -> None:
         self.assertEqual(
             dvn_k8s.normalize_ssh_remote("git@github.com:devon-systems/hoenn.git"),
             "ssh://git@github.com/devon-systems/hoenn.git",
         )
 
-    def test_ssh_url_preserved(self):
+    def test_ssh_url_preserved(self) -> None:
         self.assertEqual(
             dvn_k8s.normalize_ssh_remote(
                 "ssh://git@github.com:22/devon-systems/hoenn.git"
@@ -31,18 +30,18 @@ class RemoteNormalizationTests(unittest.TestCase):
             "ssh://git@github.com:22/devon-systems/hoenn.git",
         )
 
-    def test_https_remote_rejected(self):
+    def test_https_remote_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "SSH origin URL"):
             dvn_k8s.normalize_ssh_remote("https://github.com/devon-systems/hoenn.git")
 
 
 class KubeconfigTests(unittest.TestCase):
-    def test_fetch_kubeconfig_installs_private_file(self):
+    def test_fetch_kubeconfig_installs_private_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory) / ".kube/hoenn"
             calls: list[list[str]] = []
 
-            def fake_run(cmd: list[str], **_kwargs) -> None:
+            def fake_run(cmd: list[str], **_kwargs: object) -> None:
                 calls.append(cmd)
 
             with (
@@ -59,14 +58,14 @@ class KubeconfigTests(unittest.TestCase):
                 )
 
             self.assertEqual(dest.read_bytes(), b"apiVersion: v1\n")
-            self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
             self.assertEqual(len(calls), 2)
             self.assertIn("rename-context", calls[0])
             self.assertIn("--server=https://10.254.1.1:6443", calls[1])
 
 
 class FluxBootstrapTests(unittest.TestCase):
-    def test_rejects_mismatched_age_recipient(self):
+    def test_rejects_mismatched_age_recipient(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             age_key = root / "flux.agekey"
@@ -95,7 +94,7 @@ class FluxBootstrapTests(unittest.TestCase):
                     flux_dir=root,
                 )
 
-    def test_decrypts_sops_yaml_and_applies_in_order(self):
+    def test_decrypts_sops_yaml_and_applies_in_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             age_yaml = root / "flux-age.yaml"
@@ -121,10 +120,11 @@ class FluxBootstrapTests(unittest.TestCase):
                     return b"AGE-SECRET-KEY-1DECRYPTED\n"
                 return b"kind: Secret\n"
 
-            def fake_run(cmd: list[str], **kwargs) -> None:
+            def fake_run(cmd: list[str], **kwargs: object) -> None:
                 run_calls.append(cmd)
-                if "input" in kwargs:
-                    applied.append(kwargs["input"])
+                manifest = kwargs.get("input")
+                if isinstance(manifest, bytes):
+                    applied.append(manifest)
 
             with (
                 patch.object(dvn_k8s, "run_capture_text", side_effect=fake_text),

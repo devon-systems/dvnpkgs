@@ -13,9 +13,17 @@
         (lib.fileset.fileFilter (file: file.hasExt "nix") ./.)
       ];
     };
-    scriptsSource = lib.fileset.toSource {
+    pythonSource = lib.fileset.toSource {
       root = ../.;
-      fileset = ../scripts;
+      fileset = lib.fileset.unions [
+        (lib.fileset.fileFilter (file: file.hasExt "py") ../scripts)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/backup-metrics)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/btrfs-metrics)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/check-k8s)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-ci-plan)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-k8s)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-sops)
+      ];
     };
   in {
     checks = lib.optionalAttrs isLinux {
@@ -30,9 +38,21 @@
         profiles = ["core"];
       };
 
-      scripts-typecheck = self.lib.hygiene.mkScriptsTypecheck {
+      python-quality = self.lib.hygiene.mkPythonCheck {
         inherit lib pkgs;
-        src = scriptsSource;
+        src = pythonSource;
+        paths = [
+          "scripts"
+          "nix/packages/backup-metrics"
+          "nix/packages/btrfs-metrics"
+          "nix/packages/check-k8s"
+          "nix/packages/dvn-ci-plan"
+          "nix/packages/dvn-k8s"
+          "nix/packages/dvn-sops"
+        ];
+        python = pkgs.python3.withPackages (py: [py.pyyaml]);
+        # tarfile.TarInfo.size is set on a test archive member in test-k8s-bundle.py.
+        vultureIgnoreNames = ["size"];
       };
 
       renovate-config = self.lib.hygiene.mkRenovateCheck {

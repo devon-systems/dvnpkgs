@@ -1,6 +1,7 @@
 {
   inputs,
   lib,
+  self,
   ...
 }: {
   perSystem = {
@@ -26,10 +27,18 @@
     };
 
     checks = lib.optionalAttrs isLinux {
-      update-zen = pkgs.runCommand "update-zen-check" {nativeBuildInputs = [pkgs.ty];} ''
-        ty check --project ${./.} --python ${config.packages.update-zen}/bin/python
-        touch "$out"
-      '';
+      update-zen =
+        pkgs.runCommand "update-zen-check" {
+          nativeBuildInputs = [pkgs.ruff pkgs.ty pkgs.python3Packages.vulture];
+        } ''
+          cd ${./.}
+          ruff format --no-cache --check --config ${self.lib.hygiene.ruffConfig} src
+          ruff check --no-cache --config ${self.lib.hygiene.ruffConfig} src
+          ty check --config-file ${self.lib.hygiene.tyConfig} --project . --python ${config.packages.update-zen}/bin/python
+          # `main` is the pyproject script entrypoint; `model_config` and `url` are Pydantic schema attributes.
+          vulture --min-confidence 60 --ignore-decorators "@override" --ignore-names "main,model_config,url" src
+          touch "$out"
+        '';
     };
   };
 }

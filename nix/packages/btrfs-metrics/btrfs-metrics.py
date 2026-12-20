@@ -32,12 +32,12 @@ def atomic_write(destination: Path, content: str) -> None:
     """Replace a metrics or state file without exposing partial contents."""
     descriptor, temporary = tempfile.mkstemp(dir=destination.parent, suffix=".tmp")
     try:
-        with os.fdopen(descriptor, "w") as output:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             os.fchmod(output.fileno(), 0o644)
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, destination)
+        Path(temporary).replace(destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -53,7 +53,7 @@ def scrub_records(path: Path) -> dict[str, dict[str, str]]:
     records: dict[str, dict[str, str]] = {}
     if not path.exists():
         return records
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if "|" not in line:
             continue
         identity, *fields = line.split("|")
@@ -76,12 +76,12 @@ class ScrubState:
 def read_state(path: Path, legacy: Path) -> ScrubState:
     """Read persisted history or import Johto's previous scrub metrics."""
     if path.exists():
-        return ScrubState(**json.loads(path.read_text()))
+        return ScrubState(**json.loads(path.read_text(encoding="utf-8")))
     state = ScrubState()
     if legacy.exists():
         values = {
             line.split("{", 1)[0]: float(line.rsplit(" ", 1)[1])
-            for line in legacy.read_text().splitlines()
+            for line in legacy.read_text(encoding="utf-8").splitlines()
             if line.startswith("johto_btrfs_")
         }
         state.completion = int(values["johto_btrfs_scrub_completion_timestamp_seconds"])
@@ -110,7 +110,8 @@ def device_metrics(
         sample("device_info", labels, 1),
     ]
     errors = dict(
-        line.split() for line in (device / "error_stats").read_text().splitlines()
+        line.split()
+        for line in (device / "error_stats").read_text(encoding="utf-8").splitlines()
     )
     for name, operation in DEVICE_ERRORS.items():
         output.append(
@@ -160,14 +161,14 @@ def device_metrics(
         "scrub_duration_seconds": state.duration,
     }.items():
         output.append(sample(metric, labels, value))
-    for name in SCRUB_ERRORS:
-        output.append(
-            sample(
-                "scrub_errors",
-                labels | {"kind": name},
-                state.errors.get(name),
-            )
+    output.extend(
+        sample(
+            "scrub_errors",
+            labels | {"kind": name},
+            state.errors.get(name),
         )
+        for name in SCRUB_ERRORS
+    )
     atomic_write(destination.with_suffix(".prom"), "".join(output))
     return destination.with_suffix(".prom").name
 
@@ -178,6 +179,43 @@ class Arguments(argparse.Namespace):
     directory: Path
     sysfs: Path
     scrub_directory: Path
+
+
+def collect_filesystem(
+    filesystem: Path, scrub_directory: Path, output_directory: Path
+) -> tuple[set[str], bool]:
+    """Collect device metrics for one mounted Btrfs filesystem."""
+    try:
+        record_file = scrub_directory / f"scrub.status.{filesystem.name}"
+        records = scrub_records(record_file)
+        record_mtime = int(record_file.stat().st_mtime) if records else None
+        devices = list((filesystem / "devinfo").iterdir())
+    except (OSError, ValueError) as error:
+        print(f"Btrfs metrics for {filesystem.name}: {error}", file=sys.stderr)
+        return set(), False
+
+    expected: set[str] = set()
+    success = True
+    for device in devices:
+        if not device.name.isdecimal():
+            continue
+        try:
+            expected.add(
+                device_metrics(
+                    filesystem,
+                    device,
+                    records.get(f"{filesystem.name}:{device.name}"),
+                    record_mtime,
+                    output_directory,
+                )
+            )
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            print(
+                f"Btrfs metrics for {filesystem.name}/{device.name}: {error}",
+                file=sys.stderr,
+            )
+            success = False
+    return expected, success
 
 
 def main() -> None:
@@ -197,34 +235,11 @@ def main() -> None:
             continue
         if not (filesystem / "devinfo").is_dir():
             continue
-        try:
-            record_file = arguments.scrub_directory / f"scrub.status.{filesystem.name}"
-            records = scrub_records(record_file)
-            record_mtime = int(record_file.stat().st_mtime) if records else None
-            devices = list((filesystem / "devinfo").iterdir())
-        except (OSError, ValueError) as error:
-            print(f"Btrfs metrics for {filesystem.name}: {error}", file=sys.stderr)
-            success = False
-            continue
-        for device in devices:
-            if not device.name.isdecimal():
-                continue
-            try:
-                expected.add(
-                    device_metrics(
-                        filesystem,
-                        device,
-                        records.get(f"{filesystem.name}:{device.name}"),
-                        record_mtime,
-                        arguments.directory,
-                    )
-                )
-            except (OSError, TypeError, ValueError, KeyError) as error:
-                print(
-                    f"Btrfs metrics for {filesystem.name}/{device.name}: {error}",
-                    file=sys.stderr,
-                )
-                success = False
+        fs_expected, fs_success = collect_filesystem(
+            filesystem, arguments.scrub_directory, arguments.directory
+        )
+        expected.update(fs_expected)
+        success = success and fs_success
     # Keep prior samples on read failure; dashboards gate on collector status.
     if success:
         for path in arguments.directory.glob("btrfs-*.prom"):

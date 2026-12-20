@@ -108,14 +108,20 @@ def find_cache(output_path: str) -> str | None:
     """
     digest = PurePosixPath(output_path).name.split("-", 1)[0]
     for cache in CACHES:
-        request = urllib.request.Request(
-            f"{cache}/{digest}.narinfo",
+        url = f"{cache}/{digest}.narinfo"
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https":
+            raise ValueError(f"Unsupported cache URL scheme: {url!r}")
+        request = urllib.request.Request(  # noqa: S310 -- scheme verified https
+            url,
             headers={"User-Agent": USER_AGENT},
             method="HEAD",
         )
         try:
-            with urllib.request.urlopen(request, timeout=LOOKUP_TIMEOUT_SECONDS):
-                return urllib.parse.urlparse(cache).netloc
+            with urllib.request.urlopen(  # noqa: S310 -- scheme verified https
+                request, timeout=LOOKUP_TIMEOUT_SECONDS
+            ):
+                return parsed.netloc
         except urllib.error.HTTPError as error:
             if error.code != HTTPStatus.NOT_FOUND:
                 print(f"{cache}: HTTP {error.code} for {output_path}", file=sys.stderr)
@@ -225,7 +231,8 @@ def write_summary(path: Path, decisions: list[TargetDecision]) -> None:
         action = "build" if decision.should_build else "skip"
         store_name = PurePosixPath(decision.output_path).name
         rows.append(
-            f"| `{decision.kind}` | `{decision.name}` | {action} | {decision.reason} | `{store_name}` |\n"
+            f"| `{decision.kind}` | `{decision.name}` | {action} "
+            f"| {decision.reason} | `{store_name}` |\n"
         )
     with path.open("a", encoding="utf-8") as handle:
         handle.writelines(rows)
@@ -262,7 +269,8 @@ def find_uncached_rocm_outputs(host: str) -> list[str]:
             text=True,
         ).stdout
     )
-    # Newer Nix nests derivations under {"derivations": {...}}; older returns a flat map.
+    # Newer Nix nests derivations under {"derivations": {...}};
+    # older returns a flat map.
     drv_map = derivations.get("derivations", derivations)
     output_paths = sorted(
         {
@@ -299,7 +307,9 @@ def main(argv: list[str] | None = None) -> int:
         const="vermilion",
         default=None,
         metavar="HOST",
-        help="Fail early if HOST (default: vermilion) would build uncached ROCm closures",
+        help=(
+            "Fail early if HOST (default: vermilion) would build uncached ROCm closures"
+        ),
     )
     parser.add_argument(
         "--github-output",
@@ -344,10 +354,11 @@ def main(argv: list[str] | None = None) -> int:
             listed = ", ".join(PurePosixPath(path).name for path in uncached)
             print(
                 "::error title=ROCm stack is not in the binary cache::"
-                f"This nixpkgs pin would compile uncached ROCm outputs ({listed}) on the runner. "
-                "Those outputs have to come from cache.nixos.org or alyraffauf.cachix.org. "
-                "Hydra needs about 5.5 hours for aotriton on a big-parallel builder, and "
-                "rocm-merged, torch, and comfyui do not start until it finishes.",
+                f"This nixpkgs pin would compile uncached ROCm outputs ({listed}) "
+                "on the runner. Those outputs have to come from cache.nixos.org or "
+                "alyraffauf.cachix.org. Hydra needs about 5.5 hours for aotriton on "
+                "a big-parallel builder, and rocm-merged, torch, and comfyui do not "
+                "start until it finishes.",
                 file=sys.stderr,
             )
             return 1

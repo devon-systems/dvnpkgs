@@ -99,6 +99,32 @@ def report(
     }
 
 
+def _run_update(arguments: argparse.Namespace, sources: Path) -> None:
+    current = json.loads(sources.read_text(encoding="utf-8"))
+    if not isinstance(current, dict) or any(
+        not isinstance(value, str) for value in current.values()
+    ):
+        raise ValueError("Expected a JSON object containing string pins")
+    validate_pin(current)
+    updated = fetch_next_pin(arguments.extension, current)
+    if arguments.check:
+        print(json.dumps(updated, indent=2))
+        return
+    if updated != current:
+        with TemporaryDirectory(dir=sources.parent) as directory:
+            temporary = Path(directory) / sources.name
+            temporary.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(sources)
+        print(f"Updated Vicinae {arguments.extension} extension to {updated['rev']}")
+    else:
+        print(f"Vicinae {arguments.extension} extension is current")
+    if arguments.report:
+        arguments.report.write_text(
+            json.dumps(report(arguments.extension, current, updated)) + "\n",
+            encoding="utf-8",
+        )
+
+
 def main() -> None:
     """Preview or apply an extension update and optionally write PR metadata."""
     pins = {
@@ -126,30 +152,7 @@ def main() -> None:
     sources = pins[arguments.extension]
 
     try:
-        current = json.loads(sources.read_text())
-        if not isinstance(current, dict) or any(
-            not isinstance(value, str) for value in current.values()
-        ):
-            raise ValueError("Expected a JSON object containing string pins")
-        validate_pin(current)
-        updated = fetch_next_pin(arguments.extension, current)
-        if arguments.check:
-            print(json.dumps(updated, indent=2))
-            return
-        if updated != current:
-            with TemporaryDirectory(dir=sources.parent) as directory:
-                temporary = Path(directory) / sources.name
-                temporary.write_text(json.dumps(updated, indent=2) + "\n")
-                temporary.replace(sources)
-            print(
-                f"Updated Vicinae {arguments.extension} extension to {updated['rev']}"
-            )
-        else:
-            print(f"Vicinae {arguments.extension} extension is current")
-        if arguments.report:
-            arguments.report.write_text(
-                json.dumps(report(arguments.extension, current, updated)) + "\n"
-            )
+        _run_update(arguments, sources)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"update-vicinae-extension: {error}\n")
 

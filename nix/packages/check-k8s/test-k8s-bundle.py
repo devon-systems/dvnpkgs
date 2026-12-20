@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, override
 from unittest.mock import patch
 
 import yaml
@@ -15,12 +16,15 @@ import yaml
 spec = importlib.util.spec_from_file_location(
     "check_k8s", Path(__file__).with_name("check-k8s.py")
 )
+if spec is None or spec.loader is None:
+    raise ImportError("Could not load check-k8s.py")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 
 class FluxBundleTests(unittest.TestCase):
-    def setUp(self):
+    @override
+    def setUp(self) -> None:
         self.original = list(
             yaml.safe_load_all(
                 Path(__file__).with_name("gotk-components.yaml").read_text()
@@ -32,14 +36,14 @@ class FluxBundleTests(unittest.TestCase):
         self.path = self.root / "k8s/flux-system/gotk-components.yaml"
         self.path.parent.mkdir(parents=True)
 
-    def check(self, documents):
+    def check(self, documents: list[dict[str, Any]]) -> None:
         self.path.write_text(yaml.safe_dump_all(documents))
         with patch.object(
             checker, "render_flux_release", return_value=deepcopy(self.original)
         ):
             checker.check_flux_bundle(self.root)
 
-    def test_complete_release_accepts_digest_pins(self):
+    def test_complete_release_accepts_digest_pins(self) -> None:
         published = deepcopy(self.original)
         for document in published:
             if document["kind"] == "Deployment":
@@ -49,7 +53,7 @@ class FluxBundleTests(unittest.TestCase):
         self.original = published
         self.check(actual)
 
-    def test_image_only_upgrade_is_rejected(self):
+    def test_image_only_upgrade_is_rejected(self) -> None:
         actual = deepcopy(self.original)
         controller = next(
             document
@@ -65,7 +69,7 @@ class FluxBundleTests(unittest.TestCase):
         ):
             self.check(actual)
 
-    def test_missing_api_definition_is_rejected(self):
+    def test_missing_api_definition_is_rejected(self) -> None:
         actual = [
             document
             for document in self.original
@@ -76,7 +80,7 @@ class FluxBundleTests(unittest.TestCase):
         ):
             self.check(actual)
 
-    def test_changed_permissions_are_rejected(self):
+    def test_changed_permissions_are_rejected(self) -> None:
         actual = deepcopy(self.original)
         role = next(
             document for document in actual if document["kind"] == "ClusterRole"
@@ -87,7 +91,8 @@ class FluxBundleTests(unittest.TestCase):
 
 
 class FluxReleaseTests(unittest.TestCase):
-    def setUp(self):
+    @override
+    def setUp(self) -> None:
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
             member = tarfile.TarInfo("flux")
@@ -97,7 +102,7 @@ class FluxReleaseTests(unittest.TestCase):
         self.name = "flux_2.10.0_linux_amd64.tar.gz"
         self.checksum = hashlib.sha256(self.archive).hexdigest()
 
-    def render(self, checksum):
+    def render(self, checksum: str) -> None:
         with (
             patch.object(checker.platform, "system", return_value="Linux"),
             patch.object(checker.platform, "machine", return_value="x86_64"),
@@ -112,7 +117,7 @@ class FluxReleaseTests(unittest.TestCase):
             patch.object(checker, "render") as render,
         ):
 
-            def check_executable(executable, *args):
+            def check_executable(executable: str, *args: str) -> list[dict[str, Any]]:
                 self.assertEqual(Path(executable).read_bytes(), b"release CLI")
                 self.assertEqual(args, ("install", "--export"))
                 return []
@@ -125,21 +130,22 @@ class FluxReleaseTests(unittest.TestCase):
                 + self.name,
             )
 
-    def test_declared_release_is_used_without_system_cli(self):
+    def test_declared_release_is_used_without_system_cli(self) -> None:
         self.render(self.checksum)
 
-    def test_checksum_mismatch_is_rejected(self):
+    def test_checksum_mismatch_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             self.render("0" * 64)
 
 
 class TailscaleChartTests(unittest.TestCase):
-    def setUp(self):
-        self.resources = {
+    @override
+    def setUp(self) -> None:
+        self.resources: dict[str, Any] = {
             "requests": {"cpu": "25m", "memory": "64Mi"},
             "limits": {"memory": "128Mi"},
         }
-        self.release = {
+        self.release: dict[str, Any] = {
             "kind": "HelmRelease",
             "metadata": {"name": "tailscale-operator", "namespace": "flux-system"},
             "spec": {
@@ -150,9 +156,11 @@ class TailscaleChartTests(unittest.TestCase):
                 "values": {"operatorConfig": {"resources": self.resources}},
             },
         }
-        self.repository = {"spec": {"url": "https://pkgs.tailscale.com/helmcharts"}}
+        self.repository: dict[str, Any] = {
+            "spec": {"url": "https://pkgs.tailscale.com/helmcharts"}
+        }
 
-    def check(self, resources):
+    def check(self, resources: dict[str, Any]) -> None:
         rendered = [
             {
                 "kind": "Deployment",
@@ -173,21 +181,21 @@ class TailscaleChartTests(unittest.TestCase):
                 self.release, self.repository, Path(temporary)
             )
 
-    def test_operator_resources_are_applied(self):
+    def test_operator_resources_are_applied(self) -> None:
         self.check(self.resources)
 
-    def test_misplaced_resources_are_rejected(self):
+    def test_misplaced_resources_are_rejected(self) -> None:
         self.release["spec"]["values"] = {"resources": self.resources}
         with self.assertRaisesRegex(ValueError, "values.operatorConfig.resources"):
             self.check({})
 
-    def test_chart_ignoring_resources_is_rejected(self):
+    def test_chart_ignoring_resources_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "did not apply operator resources"):
             self.check({})
 
 
 class OfflineRenderTests(unittest.TestCase):
-    def test_offline_render_skips_network_and_defaults_namespaces(self):
+    def test_offline_render_skips_network_and_defaults_namespaces(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             chart_dir = root / "k8s/charts/demo"
@@ -290,7 +298,9 @@ class OfflineRenderTests(unittest.TestCase):
 
 
 class SecretDataKeyTests(unittest.TestCase):
-    def _targets(self, secret_doc, workload_doc):
+    def _targets(
+        self, secret_doc: dict[str, Any], workload_doc: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
         return {
             "namespaces": {
                 "path": Path("k8s/namespaces"),
@@ -312,7 +322,7 @@ class SecretDataKeyTests(unittest.TestCase):
             },
         }
 
-    def test_matching_secret_key_ref_and_values_from_pass(self):
+    def test_matching_secret_key_ref_and_values_from_pass(self) -> None:
         secret = {
             "apiVersion": "v1",
             "kind": "Secret",
@@ -359,7 +369,7 @@ class SecretDataKeyTests(unittest.TestCase):
             ownership,
         )
 
-    def test_missing_secret_key_ref_fails(self):
+    def test_missing_secret_key_ref_fails(self) -> None:
         secret = {
             "apiVersion": "v1",
             "kind": "Secret",

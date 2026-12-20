@@ -11,8 +11,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Iterator
-from dataclasses import dataclass
-from dataclasses import field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, TypedDict
 from urllib.error import URLError
@@ -102,6 +101,13 @@ def resource_name(document: Document) -> str:
     )
 
 
+def _fetch_https(url: str) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"Expected https:// URL, got: {url}")
+    with urlopen(url, timeout=60) as response:  # noqa: S310
+        return response.read()
+
+
 def render_flux_release(version: str) -> list[Document]:
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError(f"Invalid Flux release version: {version}")
@@ -114,24 +120,24 @@ def render_flux_release(version: str) -> list[Document]:
         raise ValueError(f"Unsupported Flux CLI platform: {system}/{machine}")
     release = f"https://github.com/fluxcd/flux2/releases/download/{version}"
     name = f"flux_{version[1:]}_{system}_{architecture}.tar.gz"
-    with urlopen(f"{release}/flux_{version[1:]}_checksums.txt", timeout=60) as response:
-        checksums = {
-            filename: checksum
-            for checksum, filename in (
-                line.split() for line in response.read().decode().splitlines()
-            )
-        }
-    with urlopen(f"{release}/{name}", timeout=60) as response:
-        archive = response.read()
+    checksum_bytes = _fetch_https(f"{release}/flux_{version[1:]}_checksums.txt")
+    checksums = {
+        filename: checksum
+        for checksum, filename in (
+            line.split() for line in checksum_bytes.decode().splitlines()
+        )
+    }
+    archive = _fetch_https(f"{release}/{name}")
     if hashlib.sha256(archive).hexdigest() != checksums.get(name):
         raise ValueError(f"Flux release checksum mismatch: {name}")
     with tempfile.TemporaryDirectory(prefix="check-flux-") as temporary:
         executable = Path(temporary) / "flux"
-        with (
-            tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle,
-            bundle.extractfile("flux") as binary,
-        ):
-            executable.write_bytes(binary.read())
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
+            binary = bundle.extractfile("flux")
+            if binary is None:
+                raise ValueError(f"Flux release archive missing flux binary: {name}")
+            with binary:
+                executable.write_bytes(binary.read())
         executable.chmod(0o700)
         return render(str(executable), "install", "--export")
 
@@ -219,7 +225,8 @@ def discover(root: Path) -> tuple[Targets, Declarations]:
             }
             if transforms.intersection(spec):
                 raise ValueError(
-                    f"{child}: Flux-level rendering transformations are not supported by this check"
+                    f"{child}: Flux-level rendering transformations are not "
+                    "supported by this check"
                 )
             pending.append((child, local_path(root, spec["path"])))
     return targets, declarations
@@ -285,7 +292,8 @@ def check_tailscale_chart(
     expected = values.get("operatorConfig", {}).get("resources")
     if "resources" in values or not expected:
         raise ValueError(
-            f"{resource_name(resource)}: set resources under values.operatorConfig.resources"
+            f"{resource_name(resource)}: set resources under "
+            "values.operatorConfig.resources"
         )
     values_path = temporary / "tailscale-values.yaml"
     values_path.write_text(yaml.safe_dump(values))
@@ -330,7 +338,7 @@ def chart_version_exists(
     else:
         command = ["helm", "show", "chart", chart, "--repo", url]
     result = subprocess.run(
-        command + ["--version", str(version)],
+        [*command, "--version", str(version)],
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -339,10 +347,13 @@ def chart_version_exists(
     return result.returncode == 0, result.stderr.strip().splitlines()[-1:]
 
 
-def render_charts(context: ChartRenderContext, targets: Targets) -> None:
-    """Render local charts and check the pinned Tailscale operator's public values."""
-    root, temporary = context.root, context.temporary
-    version, ancestors = context.kubernetes_version, context.ancestors
+@dataclass(frozen=True)
+class _ChartCatalog:
+    sources: dict[tuple[str, str, str], str]
+    repositories: dict[tuple[str, str], Document]
+
+
+def _collect_chart_catalog(targets: Targets) -> _ChartCatalog:
     repositories: dict[tuple[str, str], Document] = {}
     sources: dict[tuple[str, str, str], str] = {}
     for owner, target in targets.items():
@@ -356,173 +367,220 @@ def render_charts(context: ChartRenderContext, targets: Targets) -> None:
                 sources[key] = owner
                 if document["kind"] == "HelmRepository":
                     repositories[key[1:]] = document
+    return _ChartCatalog(sources=sources, repositories=repositories)
+
+
+def _validate_chart_source(
+    context: ChartRenderContext,
+    catalog: _ChartCatalog,
+    owner: str,
+    resource: Document,
+) -> None:
+    spec = resource["spec"]
+    chart = spec.get("chart", {}).get("spec", {})
+    source = chart.get("sourceRef", spec.get("chartRef", {}))
+    if source.get("kind") not in {"HelmRepository", "OCIRepository"}:
+        return
+    key = (
+        source["kind"],
+        source.get("namespace", resource["metadata"]["namespace"]),
+        source["name"],
+    )
+    producer = catalog.sources.get(key)
+    if producer is None:
+        raise ValueError(
+            f"{owner}: {resource_name(resource)} uses missing {'/'.join(key)}"
+        )
+    if producer != owner and producer not in context.ancestors[owner]:
+        raise ValueError(f"{owner}: {'/'.join(key)} requires dependency {producer}")
+    if source["kind"] == "HelmRepository" and not context.offline:
+        found, error = chart_version_exists(
+            catalog.repositories[key[1:]], chart["chart"], chart["version"]
+        )
+        if not found:
+            raise ValueError(
+                f"{owner}: {resource_name(resource)} chart "
+                f"{chart['chart']} {chart['version']} not found: "
+                f"{' '.join(error)}"
+            )
+
+
+def _check_upstream_release(
+    context: ChartRenderContext,
+    repositories: dict[tuple[str, str], Document],
+    owner: str,
+    resource: Document,
+) -> None:
+    spec = resource["spec"]
+    chart = spec.get("chart", {}).get("spec", {})
+    source = chart.get("sourceRef", spec.get("chartRef", {}))
+    if (
+        not context.offline
+        and source.get("kind") == "HelmRepository"
+        and chart.get("chart") == "tailscale-operator"
+    ):
+        repository_key = (
+            source.get("namespace", resource["metadata"]["namespace"]),
+            source["name"],
+        )
+        if repository_key not in repositories:
+            raise ValueError(
+                f"{owner}: missing Tailscale HelmRepository {repository_key}"
+            )
+        check_tailscale_chart(resource, repositories[repository_key], context.temporary)
+        return
+    print(f"Not rendered: upstream {resource_name(resource)}")
+
+
+def _render_local_chart(
+    context: ChartRenderContext, owner: str, resource: Document
+) -> list[Document]:
+    spec = resource["spec"]
+    chart = spec.get("chart", {}).get("spec", {})
+    source = chart.get("sourceRef", spec.get("chartRef", {}))
+    if (
+        source.get("name") != "flux-system"
+        or source.get("namespace", resource["metadata"]["namespace"]) != "flux-system"
+    ):
+        raise ValueError(f"{owner}: local chart must use the flux-system GitRepository")
+    if spec.get("valuesFrom"):
+        raise ValueError(f"{owner}: local Helm valuesFrom rendering is unsupported")
+    name = spec.get("releaseName", resource["metadata"]["name"])
+    namespace = (
+        spec.get("targetNamespace")
+        or resource["metadata"].get("namespace")
+        or "default"
+    )
+    values = context.temporary / "values.yaml"
+    values.write_text(yaml.safe_dump(spec.get("values", {})))
+    chart_path = local_path(context.root, chart["chart"])
+    print(f"Rendering local Helm release {namespace}/{name}", flush=True)
+    subprocess.run(
+        ["helm", "lint", str(chart_path), "--values", str(values)],
+        check=True,
+    )
+    rendered = render(
+        "helm",
+        "template",
+        name,
+        str(chart_path),
+        "--namespace",
+        namespace,
+        "--values",
+        str(values),
+        "--kube-version",
+        context.kubernetes_version,
+    )
+    for document in rendered:
+        # Helm applies the release namespace when the template omits it.
+        if document.get("kind") not in CLUSTER_SCOPED:
+            document.setdefault("metadata", {}).setdefault("namespace", namespace)
+    return rendered
+
+
+def render_charts(context: ChartRenderContext, targets: Targets) -> None:
+    """Render local charts and check the pinned Tailscale operator's public values."""
+    catalog = _collect_chart_catalog(targets)
     for owner, target in targets.items():
         for resource in list(target["documents"]):
             if resource.get("kind") != "HelmRelease":
                 continue
+            _validate_chart_source(context, catalog, owner, resource)
             spec = resource["spec"]
             chart = spec.get("chart", {}).get("spec", {})
             source = chart.get("sourceRef", spec.get("chartRef", {}))
-            if source.get("kind") in {"HelmRepository", "OCIRepository"}:
-                key = (
-                    source["kind"],
-                    source.get("namespace", resource["metadata"]["namespace"]),
-                    source["name"],
-                )
-                producer = sources.get(key)
-                if producer is None:
-                    raise ValueError(
-                        f"{owner}: {resource_name(resource)} uses missing {'/'.join(key)}"
-                    )
-                if producer != owner and producer not in ancestors[owner]:
-                    raise ValueError(
-                        f"{owner}: {'/'.join(key)} requires dependency {producer}"
-                    )
-                if source["kind"] == "HelmRepository" and not context.offline:
-                    found, error = chart_version_exists(
-                        repositories[key[1:]], chart["chart"], chart["version"]
-                    )
-                    if not found:
-                        raise ValueError(
-                            f"{owner}: {resource_name(resource)} chart "
-                            f"{chart['chart']} {chart['version']} not found: {' '.join(error)}"
-                        )
             if source.get("kind") != "GitRepository":
-                if (
-                    not context.offline
-                    and source.get("kind") == "HelmRepository"
-                    and chart.get("chart") == "tailscale-operator"
-                ):
-                    repository_key = (
-                        source.get("namespace", resource["metadata"]["namespace"]),
-                        source["name"],
-                    )
-                    if repository_key not in repositories:
-                        raise ValueError(
-                            f"{owner}: missing Tailscale HelmRepository {repository_key}"
-                        )
-                    check_tailscale_chart(
-                        resource, repositories[repository_key], temporary
-                    )
-                    continue
-                print(f"Not rendered: upstream {resource_name(resource)}")
+                _check_upstream_release(context, catalog.repositories, owner, resource)
                 continue
-            if (
-                source.get("name") != "flux-system"
-                or source.get("namespace", resource["metadata"]["namespace"])
-                != "flux-system"
-            ):
+            target["documents"].extend(_render_local_chart(context, owner, resource))
+
+
+def _sops_secret_data_keys(document: Document) -> set[str]:
+    data_keys: set[str] = set()
+    for section in ("data", "stringData"):
+        mapping = document.get(section)
+        if isinstance(mapping, dict):
+            data_keys.update(str(key) for key in mapping)
+    return data_keys
+
+
+def _record_sops_document(owner: str, document: Document, ownership: Ownership) -> None:
+    metadata = document.get("metadata", {})
+    kind = document.get("kind")
+    namespace = metadata.get("namespace", "default")
+    name = metadata.get("name")
+    if not (isinstance(namespace, str) and isinstance(name, str)):
+        return
+    kind_len = encrypted_length(kind)
+    namespace_len = encrypted_length(namespace)
+    name_len = encrypted_length(name)
+    if kind_len is None and namespace_len is None and name_len is None:
+        if kind == "Secret":
+            key: SecretKey = (namespace, name)
+            if key in ownership.secrets:
                 raise ValueError(
-                    f"{owner}: local chart must use the flux-system GitRepository"
+                    f"Secret {'/'.join(key)}: duplicate owners "
+                    f"{ownership.secrets[key]} and {owner}"
                 )
-            if spec.get("valuesFrom"):
-                raise ValueError(
-                    f"{owner}: local Helm valuesFrom rendering is unsupported"
-                )
-            name = spec.get("releaseName", resource["metadata"]["name"])
-            namespace = (
-                spec.get("targetNamespace")
-                or resource["metadata"].get("namespace")
-                or "default"
+            ownership.secrets[key] = owner
+            ownership.secret_keys[key] = _sops_secret_data_keys(document)
+    elif kind_len in {None, len("Secret")}:
+        # AES-GCM preserves the plaintext length of encrypted metadata.
+        lengths = (
+            namespace_len or len(namespace),
+            name_len or len(name),
+        )
+        ownership.encrypted_secrets.setdefault(lengths, set()).add(owner)
+
+
+def _record_visible_document(
+    owner: str,
+    document: Document,
+    owners: dict[tuple[str, str, str, str], str],
+    namespaces: dict[str, str],
+) -> None:
+    metadata = document["metadata"]
+    identity = (
+        document["apiVersion"].split("/")[0] if "/" in document["apiVersion"] else "",
+        document["kind"],
+        metadata.get("namespace", ""),
+        metadata["name"],
+    )
+    if identity in owners:
+        raise ValueError(
+            f"{resource_name(document)}: duplicate owners {owners[identity]} "
+            f"and {owner}"
+        )
+    owners[identity] = owner
+    if document["kind"] == "Namespace":
+        namespaces[metadata["name"]] = owner
+        if metadata["name"] not in BUILTIN_NAMESPACES and owner != "namespaces":
+            raise ValueError(
+                f"{resource_name(document)}: must belong to the namespaces target"
             )
-            values = temporary / "values.yaml"
-            values.write_text(yaml.safe_dump(spec.get("values", {})))
-            chart_path = local_path(root, chart["chart"])
-            print(f"Rendering local Helm release {namespace}/{name}", flush=True)
-            subprocess.run(
-                ["helm", "lint", str(chart_path), "--values", str(values)],
-                check=True,
-            )
-            rendered = render(
-                "helm",
-                "template",
-                name,
-                str(chart_path),
-                "--namespace",
-                namespace,
-                "--values",
-                str(values),
-                "--kube-version",
-                version,
-            )
-            for document in rendered:
-                # Helm applies the release namespace when the template omits it.
-                if document.get("kind") not in CLUSTER_SCOPED:
-                    document.setdefault("metadata", {}).setdefault(
-                        "namespace", namespace
-                    )
-            target["documents"].extend(rendered)
+    if document["kind"] == "Secret":
+        raise ValueError(f"{owner}: unencrypted {resource_name(document)}")
 
 
 def check_ownership(targets: Targets) -> Ownership:
     """Require one visible owner for each resource and namespace."""
     owners: dict[tuple[str, str, str, str], str] = {}
-    namespaces: dict[str, str] = {}
-    secrets: dict[SecretKey, str] = {}
-    secret_keys: dict[SecretKey, set[str]] = {}
-    encrypted_secrets: dict[tuple[int, int], set[str]] = {}
+    ownership = Ownership(
+        namespaces={},
+        secrets={},
+        encrypted_secrets={},
+        secret_keys={},
+    )
     for owner, target in targets.items():
         visible = 0
         for document in target["documents"]:
             if "sops" in document:
-                metadata = document.get("metadata", {})
-                fields = [
-                    document.get("kind"),
-                    metadata.get("namespace", "default"),
-                    metadata.get("name"),
-                ]
-                if not any(map(encrypted_length, fields)):
-                    if fields[0] == "Secret":
-                        key = (fields[1], fields[2])
-                        if key in secrets:
-                            raise ValueError(
-                                f"Secret {'/'.join(key)}: duplicate owners {secrets[key]} and {owner}"
-                            )
-                        secrets[key] = owner
-                        data_keys: set[str] = set()
-                        for section in ("data", "stringData"):
-                            mapping = document.get(section)
-                            if isinstance(mapping, dict):
-                                data_keys.update(str(k) for k in mapping)
-                        secret_keys[key] = data_keys
-                elif encrypted_length(fields[0]) in {None, len("Secret")}:
-                    # AES-GCM preserves the plaintext length of encrypted metadata.
-                    lengths = (
-                        encrypted_length(fields[1]) or len(fields[1]),
-                        encrypted_length(fields[2]) or len(fields[2]),
-                    )
-                    encrypted_secrets.setdefault(lengths, set()).add(owner)
+                _record_sops_document(owner, document, ownership)
                 continue
-            metadata = document["metadata"]
-            identity = (
-                document["apiVersion"].split("/")[0]
-                if "/" in document["apiVersion"]
-                else "",
-                document["kind"],
-                metadata.get("namespace", ""),
-                metadata["name"],
-            )
-            if identity in owners:
-                raise ValueError(
-                    f"{resource_name(document)}: duplicate owners {owners[identity]} and {owner}"
-                )
-            owners[identity] = owner
-            if document["kind"] == "Namespace":
-                namespaces[metadata["name"]] = owner
-                if metadata["name"] not in BUILTIN_NAMESPACES and owner != "namespaces":
-                    raise ValueError(
-                        f"{resource_name(document)}: must belong to the namespaces target"
-                    )
-            if document["kind"] == "Secret":
-                raise ValueError(f"{owner}: unencrypted {resource_name(document)}")
+            _record_visible_document(owner, document, owners, ownership.namespaces)
             visible += 1
         print(f"Ownership {owner}: {visible} visible resources")
-    return Ownership(
-        namespaces=namespaces,
-        secrets=secrets,
-        encrypted_secrets=encrypted_secrets,
-        secret_keys=secret_keys,
-    )
+    return ownership
 
 
 def encrypted_length(value: object) -> int | None:
@@ -583,26 +641,75 @@ def find_referenced_key_pairs(
             yield from find_referenced_key_pairs(child, keys)
 
 
+def _helm_release_secret_key_refs(
+    namespace: str, spec: Document
+) -> set[tuple[str, str, str]]:
+    references: set[tuple[str, str, str]] = set()
+    target = spec.get("targetNamespace", namespace)
+    references.update(
+        (target, name, data_key)
+        for name, data_key in find_referenced_key_pairs(
+            spec.get("values", {}), {"secretKeyRef"}
+        )
+    )
+    for reference in spec.get("valuesFrom", []):
+        if reference.get("kind", "Secret") == "Secret" and isinstance(
+            reference.get("name"), str
+        ):
+            values_key = reference.get("valuesKey", "values.yaml")
+            if isinstance(values_key, str):
+                references.add((namespace, reference["name"], values_key))
+    return references
+
+
+def _secret_item_keys(
+    namespace: str, secret_obj: object, name_field: str
+) -> set[tuple[str, str, str]]:
+    if not isinstance(secret_obj, dict):
+        return set()
+    secret_name = secret_obj.get(name_field)
+    if not isinstance(secret_name, str):
+        return set()
+    return {
+        (namespace, secret_name, item["key"])
+        for item in secret_obj.get("items", [])
+        if isinstance(item, dict) and isinstance(item.get("key"), str)
+    }
+
+
+def _pod_secret_key_refs(
+    namespace: str, pod_spec: Document
+) -> set[tuple[str, str, str]]:
+    references: set[tuple[str, str, str]] = set()
+    for container in pod_spec.get("containers", []) + pod_spec.get(
+        "initContainers", []
+    ):
+        for env in container.get("env", []):
+            secret_ref = env.get("valueFrom", {}).get("secretKeyRef")
+            if (
+                isinstance(secret_ref, dict)
+                and isinstance(secret_ref.get("name"), str)
+                and isinstance(secret_ref.get("key"), str)
+            ):
+                references.add((namespace, secret_ref["name"], secret_ref["key"]))
+    for volume in pod_spec.get("volumes", []):
+        references.update(
+            _secret_item_keys(namespace, volume.get("secret"), "secretName")
+        )
+        for source in volume.get("projected", {}).get("sources", []):
+            references.update(
+                _secret_item_keys(namespace, source.get("secret"), "name")
+            )
+    return references
+
+
 def secret_key_references(document: Document) -> set[tuple[str, str, str]]:
     """Find explicit Secret (namespace, name, data_key) references."""
     namespace = document["metadata"].get("namespace", "default")
     kind, spec = document.get("kind"), document.get("spec", {})
     references: set[tuple[str, str, str]] = set()
     if kind == "HelmRelease":
-        target = spec.get("targetNamespace", namespace)
-        references.update(
-            (target, name, data_key)
-            for name, data_key in find_referenced_key_pairs(
-                spec.get("values", {}), {"secretKeyRef"}
-            )
-        )
-        for reference in spec.get("valuesFrom", []):
-            if reference.get("kind", "Secret") == "Secret" and isinstance(
-                reference.get("name"), str
-            ):
-                values_key = reference.get("valuesKey", "values.yaml")
-                if isinstance(values_key, str):
-                    references.add((namespace, reference["name"], values_key))
+        references.update(_helm_release_secret_key_refs(namespace, spec))
     if kind == "ObjectStore" and document["apiVersion"].startswith(
         "barmancloud.cnpg.io/"
     ):
@@ -623,40 +730,8 @@ def secret_key_references(document: Document) -> set[tuple[str, str, str]]:
                 {"apiTokenSecretRef", "apiKeySecretRef", "secretAccessKeySecretRef"},
             )
         )
-    template = pod_template(document)
-    if template:
-        pod_spec = template["spec"]
-        for container in pod_spec.get("containers", []) + pod_spec.get(
-            "initContainers", []
-        ):
-            for env in container.get("env", []):
-                secret_ref = env.get("valueFrom", {}).get("secretKeyRef")
-                if (
-                    isinstance(secret_ref, dict)
-                    and isinstance(secret_ref.get("name"), str)
-                    and isinstance(secret_ref.get("key"), str)
-                ):
-                    references.add((namespace, secret_ref["name"], secret_ref["key"]))
-        for volume in pod_spec.get("volumes", []):
-            secret_vol = volume.get("secret")
-            if isinstance(secret_vol, dict) and isinstance(
-                secret_vol.get("secretName"), str
-            ):
-                for item in secret_vol.get("items", []):
-                    if isinstance(item, dict) and isinstance(item.get("key"), str):
-                        references.add(
-                            (namespace, secret_vol["secretName"], item["key"])
-                        )
-            for source in volume.get("projected", {}).get("sources", []):
-                proj_secret = source.get("secret")
-                if isinstance(proj_secret, dict) and isinstance(
-                    proj_secret.get("name"), str
-                ):
-                    for item in proj_secret.get("items", []):
-                        if isinstance(item, dict) and isinstance(item.get("key"), str):
-                            references.add(
-                                (namespace, proj_secret["name"], item["key"])
-                            )
+    if template := pod_template(document):
+        references.update(_pod_secret_key_refs(namespace, template["spec"]))
     return references
 
 
@@ -756,161 +831,204 @@ def local_secret_references(document: Document) -> set[str]:
     return names
 
 
+@dataclass(frozen=True)
+class _PrerequisiteState:
+    ancestors: Ancestors
+    ownership: Ownership
+    generated: set[SecretKey]
+    issuers: dict[str, str]
+
+
+def _check_namespace_prerequisites(
+    owner: str, document: Document, state: _PrerequisiteState
+) -> None:
+    namespace = document["metadata"].get("namespace")
+    required = {namespace} if namespace else set()
+    if document["kind"] == "HelmRelease":
+        required.add(document["spec"].get("targetNamespace", namespace))
+    for name in required - BUILTIN_NAMESPACES - {None}:
+        producer = state.ownership.namespaces.get(name)
+        if producer is None:
+            raise ValueError(f"{owner}: namespace {name} is not declared")
+        if producer != owner and producer not in state.ancestors[owner]:
+            raise ValueError(
+                f"{owner}: namespace {name} requires dependency {producer}"
+            )
+
+
+def _check_issuer_prerequisite(
+    owner: str, document: Document, state: _PrerequisiteState
+) -> None:
+    issuer = document.get("spec", {}).get("issuerRef", {})
+    if document["kind"] != "Certificate" or issuer.get("kind") != "ClusterIssuer":
+        return
+    producer = state.issuers.get(issuer["name"])
+    if producer is None:
+        raise ValueError(f"{owner}: ClusterIssuer {issuer['name']} is not declared")
+    if producer != owner and producer not in state.ancestors[owner]:
+        raise ValueError(
+            f"{owner}: ClusterIssuer {issuer['name']} requires dependency {producer}"
+        )
+
+
+def _check_secret_prerequisites(
+    owner: str, document: Document, state: _PrerequisiteState
+) -> None:
+    for key in secret_references(document):
+        producer = state.ownership.secrets.get(key)
+        if producer is None:
+            if key in state.generated:
+                continue
+            # Fall back to SOPS Secrets whose name and namespace are encrypted.
+            encrypted_owners = state.ownership.encrypted_secrets.get(
+                (len(key[0]), len(key[1]))
+            )
+            if encrypted_owners is None:
+                raise ValueError(
+                    f"{owner}: Secret {'/'.join(key)} is not declared or generated"
+                )
+            if owner in encrypted_owners or encrypted_owners & state.ancestors[owner]:
+                continue
+            producer = ", ".join(sorted(encrypted_owners))
+        if producer != owner and producer not in state.ancestors[owner]:
+            raise ValueError(
+                f"{owner}: Secret {'/'.join(key)} requires dependency {producer}"
+            )
+
+
+def _check_secret_key_prerequisites(
+    owner: str, document: Document, secret_keys: dict[SecretKey, set[str]]
+) -> None:
+    for ns, secret_name, data_key in secret_key_references(document):
+        available_keys = secret_keys.get((ns, secret_name))
+        if available_keys is not None and data_key not in available_keys:
+            raise ValueError(
+                f"{owner}: Secret {ns}/{secret_name} does not define key {data_key!r}"
+            )
+
+
 def check_prerequisites(
     targets: Targets, ancestors: Ancestors, ownership: Ownership
 ) -> None:
     """Check ordering for visible namespaces and known encrypted Secrets."""
-    namespaces, secrets = ownership.namespaces, ownership.secrets
-    encrypted_secrets = ownership.encrypted_secrets
-    generated = generated_secrets(targets)
-    issuers = {
-        document["metadata"]["name"]: owner
-        for owner, target in targets.items()
-        for document in target["documents"]
-        if document.get("kind") == "ClusterIssuer"
-    }
+    state = _PrerequisiteState(
+        ancestors=ancestors,
+        ownership=ownership,
+        generated=generated_secrets(targets),
+        issuers={
+            document["metadata"]["name"]: owner
+            for owner, target in targets.items()
+            for document in target["documents"]
+            if document.get("kind") == "ClusterIssuer"
+        },
+    )
     for owner, target in targets.items():
         for document in target["documents"]:
             if "sops" in document:
                 continue
-            metadata = document["metadata"]
-            namespace = metadata.get("namespace")
-            required = {namespace} if namespace else set()
-            if document["kind"] == "HelmRelease":
-                required.add(document["spec"].get("targetNamespace", namespace))
-            for name in required - BUILTIN_NAMESPACES - {None}:
-                producer = namespaces.get(name)
-                if producer is None:
-                    raise ValueError(f"{owner}: namespace {name} is not declared")
-                if producer != owner and producer not in ancestors[owner]:
-                    raise ValueError(
-                        f"{owner}: namespace {name} requires dependency {producer}"
-                    )
-            issuer = document.get("spec", {}).get("issuerRef", {})
-            if (
-                document["kind"] == "Certificate"
-                and issuer.get("kind") == "ClusterIssuer"
-            ):
-                producer = issuers.get(issuer["name"])
-                if producer is None:
-                    raise ValueError(
-                        f"{owner}: ClusterIssuer {issuer['name']} is not declared"
-                    )
-                if producer != owner and producer not in ancestors[owner]:
-                    raise ValueError(
-                        f"{owner}: ClusterIssuer {issuer['name']} requires dependency {producer}"
-                    )
-            for key in secret_references(document):
-                producer = secrets.get(key)
-                if producer is None:
-                    if key in generated:
-                        continue
-                    # Fall back to SOPS Secrets whose name and namespace are encrypted.
-                    encrypted_owners = encrypted_secrets.get((len(key[0]), len(key[1])))
-                    if encrypted_owners is None:
-                        raise ValueError(
-                            f"{owner}: Secret {'/'.join(key)} is not declared or generated"
-                        )
-                    if owner in encrypted_owners or encrypted_owners & ancestors[owner]:
-                        continue
-                    producer = ", ".join(sorted(encrypted_owners))
-                if producer != owner and producer not in ancestors[owner]:
-                    raise ValueError(
-                        f"{owner}: Secret {'/'.join(key)} requires dependency {producer}"
-                    )
-            for ns, secret_name, data_key in secret_key_references(document):
-                available_keys = ownership.secret_keys.get((ns, secret_name))
-                if available_keys is not None and data_key not in available_keys:
-                    raise ValueError(
-                        f"{owner}: Secret {ns}/{secret_name} does not define key {data_key!r}"
-                    )
+            _check_namespace_prerequisites(owner, document, state)
+            _check_issuer_prerequisite(owner, document, state)
+            _check_secret_prerequisites(owner, document, state)
+            _check_secret_key_prerequisites(owner, document, ownership.secret_keys)
+
+
+SECURITY_EXCEPTION_PREFIX = "security.aly.codes/exception-"
+SECURITY_RULES = {
+    "api-token",
+    "service-links",
+    "seccomp",
+    "privilege-escalation",
+    "net-raw",
+    "host-network",
+    "host-pid",
+    "host-ipc",
+    "host-port",
+    "privileged",
+    "host-path",
+    "added-capabilities",
+}
+
+
+def _container_security_deviations(spec: Document, container: Document) -> set[str]:
+    deviations: set[str] = set()
+    context = container.get("securityContext", {})
+    seccomp = context.get(
+        "seccompProfile",
+        spec.get("securityContext", {}).get("seccompProfile", {}),
+    )
+    if seccomp.get("type") != "RuntimeDefault":
+        deviations.add("seccomp")
+    if context.get("allowPrivilegeEscalation") is not False:
+        deviations.add("privilege-escalation")
+    capabilities = context.get("capabilities", {})
+    if "NET_RAW" in capabilities.get("add", []) or not {
+        "NET_RAW",
+        "ALL",
+    }.intersection(capabilities.get("drop", [])):
+        deviations.add("net-raw")
+    if capabilities.get("add"):
+        deviations.add("added-capabilities")
+    if context.get("privileged"):
+        deviations.add("privileged")
+    if any(port.get("hostPort") for port in container.get("ports", [])):
+        deviations.add("host-port")
+    return deviations
+
+
+def _pod_security_deviations(spec: Document) -> set[str]:
+    deviations: set[str] = set()
+    if spec.get("automountServiceAccountToken") is not False:
+        deviations.add("api-token")
+    if spec.get("enableServiceLinks") is not False:
+        deviations.add("service-links")
+    for field, rule in [
+        ("hostNetwork", "host-network"),
+        ("hostPID", "host-pid"),
+        ("hostIPC", "host-ipc"),
+    ]:
+        if spec.get(field):
+            deviations.add(rule)
+    if any("hostPath" in volume for volume in spec.get("volumes", [])):
+        deviations.add("host-path")
+    for container in spec.get("containers", []) + spec.get("initContainers", []):
+        deviations.update(_container_security_deviations(spec, container))
+    return deviations
+
+
+def _validate_security_exceptions(
+    name: str, template: Document, deviations: set[str]
+) -> None:
+    exceptions = {
+        key.removeprefix(SECURITY_EXCEPTION_PREFIX): reason
+        for key, reason in template.get("metadata", {}).get("annotations", {}).items()
+        if key.startswith(SECURITY_EXCEPTION_PREFIX)
+    }
+    for rule, reason in exceptions.items():
+        if (
+            rule not in SECURITY_RULES
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValueError(f"{name}: invalid exception {rule}")
+    if unused := exceptions.keys() - deviations:
+        raise ValueError(f"{name}: unused exceptions {', '.join(sorted(unused))}")
+    if missing := deviations - exceptions.keys():
+        raise ValueError(
+            f"{name}: unexplained security exceptions {', '.join(sorted(missing))}"
+        )
 
 
 def check_security(targets: Targets) -> None:
     """Require explicit pod defaults or a setting-specific exception reason."""
-    prefix = "security.aly.codes/exception-"
-    rules = {
-        "api-token",
-        "service-links",
-        "seccomp",
-        "privilege-escalation",
-        "net-raw",
-        "host-network",
-        "host-pid",
-        "host-ipc",
-        "host-port",
-        "privileged",
-        "host-path",
-        "added-capabilities",
-    }
     for owner, target in targets.items():
         if owner == "flux-system":
             continue
         for document in target["documents"]:
             if "sops" in document or not (template := pod_template(document)):
                 continue
-            spec = template["spec"]
-            deviations = set()
-            if spec.get("automountServiceAccountToken") is not False:
-                deviations.add("api-token")
-            if spec.get("enableServiceLinks") is not False:
-                deviations.add("service-links")
-            for field, rule in [
-                ("hostNetwork", "host-network"),
-                ("hostPID", "host-pid"),
-                ("hostIPC", "host-ipc"),
-            ]:
-                if spec.get(field):
-                    deviations.add(rule)
-            if any("hostPath" in volume for volume in spec.get("volumes", [])):
-                deviations.add("host-path")
-            for container in spec.get("containers", []) + spec.get(
-                "initContainers", []
-            ):
-                context = container.get("securityContext", {})
-                seccomp = context.get(
-                    "seccompProfile",
-                    spec.get("securityContext", {}).get("seccompProfile", {}),
-                )
-                if seccomp.get("type") != "RuntimeDefault":
-                    deviations.add("seccomp")
-                if context.get("allowPrivilegeEscalation") is not False:
-                    deviations.add("privilege-escalation")
-                capabilities = context.get("capabilities", {})
-                if "NET_RAW" in capabilities.get("add", []) or not {
-                    "NET_RAW",
-                    "ALL",
-                }.intersection(capabilities.get("drop", [])):
-                    deviations.add("net-raw")
-                if capabilities.get("add"):
-                    deviations.add("added-capabilities")
-                if context.get("privileged"):
-                    deviations.add("privileged")
-                if any(port.get("hostPort") for port in container.get("ports", [])):
-                    deviations.add("host-port")
-            exceptions = {
-                key.removeprefix(prefix): reason
-                for key, reason in template.get("metadata", {})
-                .get("annotations", {})
-                .items()
-                if key.startswith(prefix)
-            }
+            deviations = _pod_security_deviations(template["spec"])
             name = f"{owner}: {resource_name(document)}"
-            for rule, reason in exceptions.items():
-                if (
-                    rule not in rules
-                    or not isinstance(reason, str)
-                    or not reason.strip()
-                ):
-                    raise ValueError(f"{name}: invalid exception {rule}")
-            if unused := exceptions.keys() - deviations:
-                raise ValueError(
-                    f"{name}: unused exceptions {', '.join(sorted(unused))}"
-                )
-            if missing := deviations - exceptions.keys():
-                raise ValueError(
-                    f"{name}: unexplained security exceptions {', '.join(sorted(missing))}"
-                )
+            _validate_security_exceptions(name, template, deviations)
 
 
 def validate_schemas(targets: Targets, temporary: Path, version: str) -> None:

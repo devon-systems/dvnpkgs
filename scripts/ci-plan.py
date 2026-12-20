@@ -67,13 +67,16 @@ def is_cached(output: str) -> bool:
     """
     digest = PurePosixPath(output).name.split("-", 1)[0]
     for cache in CACHES:
-        request = urllib.request.Request(
-            f"{cache}/{digest}.narinfo",
+        url = f"{cache}/{digest}.narinfo"
+        if not url.startswith("https://"):
+            raise ValueError(f"Expected https:// cache URL, got: {url}")
+        request = urllib.request.Request(  # noqa: S310
+            url,
             headers={"User-Agent": USER_AGENT},
             method="HEAD",
         )
         try:
-            with urllib.request.urlopen(request, timeout=LOOKUP_TIMEOUT):
+            with urllib.request.urlopen(request, timeout=LOOKUP_TIMEOUT):  # noqa: S310
                 return True
         except urllib.error.HTTPError as error:
             if error.code != HTTPStatus.NOT_FOUND:
