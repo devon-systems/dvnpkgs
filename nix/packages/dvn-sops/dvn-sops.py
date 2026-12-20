@@ -337,6 +337,83 @@ def build_recipients_data(
     }
 
 
+def sops_yaml_key_exists(data: dict[str, Any], key: str) -> bool:
+    """Return whether a sops-nix key (top-level or '/'-nested) exists in YAML."""
+    if key in data and key != "sops":
+        return True
+    current: Any = data
+    for segment in key.split("/"):
+        if not isinstance(current, dict) or segment not in current or segment == "sops":
+            return False
+        current = current[segment]
+    return True
+
+
+def verify_host_secrets(*, keys_dir: Path, manifest_path: Path) -> list[str]:
+    """Verify evaluated host/HM sops.secrets keys and per-host age recipients."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, list):
+        raise TypeError(f"{manifest_path}: expected JSON list of secret references")
+
+    key_age_cache: dict[str, str | None] = {}
+    yaml_cache: dict[Path, dict[str, Any] | None] = {}
+    errors: list[str] = []
+
+    def age_for_key(key_name: str) -> str | None:
+        if key_name not in key_age_cache:
+            key_path = keys_dir / f"{key_name}.pub"
+            key_age_cache[key_name] = (
+                ssh_pub_to_age(key_path) if key_path.is_file() else None
+            )
+        return key_age_cache[key_name]
+
+    def load_sops_yaml(path: Path) -> dict[str, Any] | None:
+        if path not in yaml_cache:
+            if not path.is_file():
+                yaml_cache[path] = None
+            else:
+                parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+                yaml_cache[path] = parsed if isinstance(parsed, dict) else None
+        return yaml_cache[path]
+
+    for entry in manifest:
+        scope = str(entry["scope"])
+        expected_key_name = str(entry["recipientKey"])
+        secret_name = str(entry["name"])
+        key = str(entry.get("key") or "")
+        fmt = str(entry.get("format") or "yaml")
+        sops_file = Path(str(entry["sopsFile"]))
+        label = f"{scope} sops.secrets.{secret_name}"
+
+        data = load_sops_yaml(sops_file)
+        if data is None or not isinstance(data.get("sops"), dict):
+            errors.append(
+                f"{label}: {sops_file.name} is missing or not a SOPS-encrypted YAML file"
+            )
+            continue
+
+        expected_recipient = age_for_key(expected_key_name)
+        if expected_recipient is None:
+            errors.append(
+                f"{label}: expected key file keys/{expected_key_name}.pub does not exist"
+            )
+        else:
+            file_recipients = {
+                item["recipient"]
+                for item in data["sops"].get("age", [])
+                if isinstance(item, dict) and isinstance(item.get("recipient"), str)
+            }
+            if expected_recipient not in file_recipients:
+                errors.append(
+                    f"{label}: {sops_file.name} is not encrypted for keys/{expected_key_name}.pub"
+                )
+
+        if fmt == "yaml" and key and not sops_yaml_key_exists(data, key):
+            errors.append(f"{label}: key {key!r} not found in {sops_file.name}")
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """Dispatch bootstrap, rekey, and recipients-data subcommands."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -398,6 +475,13 @@ def main(argv: list[str] | None = None) -> int:
     data_parser.add_argument("--active-hosts-file", type=Path)
     data_parser.add_argument("--output", type=Path)
 
+    verify_parser = subparsers.add_parser(
+        "verify-host-secrets",
+        help="Verify evaluated sops.secrets YAML keys and per-host age recipients",
+    )
+    verify_parser.add_argument("--keys-dir", type=Path, default=Path("keys"))
+    verify_parser.add_argument("--manifest", type=Path, required=True)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "bootstrap":
@@ -436,8 +520,18 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(encoded)
             return 0
+        if args.command == "verify-host-secrets":
+            failures = verify_host_secrets(
+                keys_dir=args.keys_dir, manifest_path=args.manifest
+            )
+            if failures:
+                for failure in failures:
+                    print(f"dvn-sops: {failure}", file=sys.stderr)
+                return 1
+            return 0
     except (
         OSError,
+        TypeError,
         ValueError,
         json.JSONDecodeError,
         subprocess.SubprocessError,

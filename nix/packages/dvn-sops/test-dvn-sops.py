@@ -198,5 +198,100 @@ class RecipientsDataTests(unittest.TestCase):
                 os.chdir(old_cwd)
 
 
+class VerifyHostSecretsTests(unittest.TestCase):
+    def test_valid_flat_and_nested_keys_with_matching_recipient_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "root_canalave.pub").write_text("ssh-ed25519 HOST\n")
+            secret = root / "app.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {
+                        "TOKEN": "ENC[AES256_GCM,...]",
+                        "nested": {"api_key": "ENC[AES256_GCM,...]"},
+                        "sops": {"age": [{"recipient": AGE_B}]},
+                    }
+                )
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "token",
+                            "key": "TOKEN",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        },
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "nested-key",
+                            "key": "nested/api_key",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        },
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "raw-blob",
+                            "key": "",
+                            "format": "binary",
+                            "sopsFile": str(secret),
+                        },
+                    ]
+                )
+            )
+            with patch.object(dvn_sops, "ssh_pub_to_age", return_value=AGE_B):
+                errors = dvn_sops.verify_host_secrets(
+                    keys_dir=keys_dir, manifest_path=manifest
+                )
+            self.assertEqual(errors, [])
+
+    def test_missing_yaml_key_and_missing_recipient_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "root_oldale.pub").write_text("ssh-ed25519 OLDALE\n")
+            secret = root / "app.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {
+                        "REAL_KEY": "ENC[AES256_GCM,...]",
+                        "sops": {"age": [{"recipient": AGE_A}]},
+                    }
+                )
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "scope": "nixosConfigurations.oldale",
+                            "recipientKey": "root_oldale",
+                            "name": "typo-secret",
+                            "key": "TYPO_KEY",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        }
+                    ]
+                )
+            )
+            with patch.object(dvn_sops, "ssh_pub_to_age", return_value=AGE_B):
+                errors = dvn_sops.verify_host_secrets(
+                    keys_dir=keys_dir, manifest_path=manifest
+                )
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("not encrypted for keys/root_oldale.pub" in e for e in errors)
+            )
+            self.assertTrue(any("key 'TYPO_KEY' not found" in e for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
