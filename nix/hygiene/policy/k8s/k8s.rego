@@ -27,6 +27,8 @@ security_rules := {
 	"seccomp",
 	"privilege-escalation",
 	"net-raw",
+	"drop-all",
+	"non-root",
 	"host-network",
 	"host-pid",
 	"host-ipc",
@@ -105,6 +107,10 @@ effective_seccomp(spec, container_sc) := non_null_obj(container_sc, "seccompProf
 	has_key(container_sc, "seccompProfile")
 } else := non_null_obj(non_null_obj(spec, "securityContext"), "seccompProfile")
 
+effective_run_as_non_root(spec, container_sc) := container_sc.runAsNonRoot if {
+	has_key(container_sc, "runAsNonRoot")
+} else := object.get(non_null_obj(spec, "securityContext"), "runAsNonRoot", null)
+
 has_security_deviation(spec, "api-token") if {
 	object.get(spec, "automountServiceAccountToken", null) != false
 }
@@ -154,6 +160,18 @@ has_security_deviation(spec, "net-raw") if {
 	caps := non_null_obj(non_null_obj(container, "securityContext"), "capabilities")
 	drops := {cap | some cap in non_null_list(caps, "drop")}
 	count(drops & {"NET_RAW", "ALL"}) == 0
+}
+
+has_security_deviation(spec, "drop-all") if {
+	some container in pod_containers(spec)
+	caps := non_null_obj(non_null_obj(container, "securityContext"), "capabilities")
+	not "ALL" in non_null_list(caps, "drop")
+}
+
+has_security_deviation(spec, "non-root") if {
+	some container in pod_containers(spec)
+	container_sc := non_null_obj(container, "securityContext")
+	effective_run_as_non_root(spec, container_sc) != true
 }
 
 has_security_deviation(spec, "added-capabilities") if {

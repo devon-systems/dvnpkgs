@@ -10,7 +10,10 @@ hardened_deployment := {
 			"spec": {
 				"automountServiceAccountToken": false,
 				"enableServiceLinks": false,
-				"securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+				"securityContext": {
+					"runAsNonRoot": true,
+					"seccompProfile": {"type": "RuntimeDefault"},
+				},
 				"containers": [{
 					"name": "app",
 					"image": "ghcr.io/example/app:v1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -49,6 +52,57 @@ test_missing_security_exception_denied if {
 	})
 	msgs := deny with input as [{"path": "app.yaml", "contents": doc}]
 	msgs == {"app: Deployment/app/app: unexplained security exceptions host-network"}
+}
+
+test_drop_all_and_non_root_enforced if {
+	doc := {
+		"apiVersion": "apps/v1",
+		"kind": "Deployment",
+		"metadata": {"name": "app", "namespace": "app"},
+		"spec": {
+			"template": {
+				"metadata": {"labels": {"app": "app"}},
+				"spec": {
+					"automountServiceAccountToken": false,
+					"enableServiceLinks": false,
+					"securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+					"containers": [{
+						"name": "app",
+						"image": "ghcr.io/example/app:v1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+						"securityContext": {
+							"allowPrivilegeEscalation": false,
+							"capabilities": {"drop": ["NET_RAW"]},
+						},
+					}],
+				},
+			},
+		},
+	}
+	msgs := deny with input as [{"path": "app.yaml", "contents": doc}]
+	msgs == {"app: Deployment/app/app: unexplained security exceptions drop-all, non-root"}
+}
+
+test_container_run_as_non_root_false_overrides_pod if {
+	doc := object.union(hardened_deployment, {
+		"spec": {
+			"template": {
+				"metadata": {"labels": {"app": "app"}},
+				"spec": object.union(hardened_deployment.spec.template.spec, {
+					"containers": [{
+						"name": "app",
+						"image": "ghcr.io/example/app:v1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+						"securityContext": {
+							"allowPrivilegeEscalation": false,
+							"runAsNonRoot": false,
+							"capabilities": {"drop": ["ALL"]},
+						},
+					}],
+				}),
+			},
+		},
+	})
+	msgs := deny with input as [{"path": "app.yaml", "contents": doc}]
+	msgs == {"app: Deployment/app/app: unexplained security exceptions non-root"}
 }
 
 test_explained_security_exception_passes if {
