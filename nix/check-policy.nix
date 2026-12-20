@@ -51,8 +51,6 @@
           "nix/packages/dvn-sops"
         ];
         python = pkgs.python3.withPackages (py: [py.pyyaml]);
-        # tarfile.TarInfo.size is set on a test archive member in test-k8s-bundle.py.
-        vultureIgnoreNames = ["size"];
       };
 
       renovate-config = self.lib.hygiene.mkRenovateCheck {

@@ -94,10 +94,13 @@ class FluxReleaseTests(unittest.TestCase):
     @override
     def setUp(self) -> None:
         buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            member = tarfile.TarInfo("flux")
-            member.size = len(b"release CLI")
-            archive.addfile(member, io.BytesIO(b"release CLI"))
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            tarfile.open(fileobj=buffer, mode="w:gz") as archive,
+        ):
+            flux_binary = Path(temporary) / "flux"
+            flux_binary.write_bytes(b"release CLI")
+            archive.add(flux_binary, arcname="flux")
         self.archive = buffer.getvalue()
         self.name = "flux_2.10.0_linux_amd64.tar.gz"
         self.checksum = hashlib.sha256(self.archive).hexdigest()

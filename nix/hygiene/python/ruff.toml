@@ -152,20 +152,13 @@ select = [
     "SLF001",
     "T10",
 ]
-ignore = ["D203", "D205", "D209", "D213", "D401"]
+ignore = ["D203", "D213"]
 
 [lint.mccabe]
 max-complexity = 10
-
-[lint.flake8-builtins]
-builtins-ignorelist = ["id"]
 
 [lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
 [lint.isort]
 combine-as-imports = true
-
-[lint.per-file-ignores]
-"**/test_*.py" = ["PLC2701", "SLF001"]
-"**/test-*.py" = ["PLC2701", "SLF001"]
