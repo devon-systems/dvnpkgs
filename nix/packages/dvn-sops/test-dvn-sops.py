@@ -35,7 +35,9 @@ class SopsConfigRenderTests(unittest.TestCase):
         self.assertEqual(parsed["stores"]["yaml"]["indent"], 2)
         rules = parsed["creation_rules"]
         self.assertEqual(len(rules), 2)
+        self.assertNotIn("encrypted_regex", rules[0])
         self.assertEqual(rules[0]["key_groups"][0]["age"], [AGE_A, AGE_B])
+        self.assertEqual(rules[1]["encrypted_regex"], "^(data|stringData)$")
         self.assertEqual(rules[1]["key_groups"][0]["age"], [AGE_A, AGE_B, AGE_FLUX])
 
     def test_render_without_flux_omits_k8s_rule(self) -> None:
@@ -96,10 +98,11 @@ class RekeyTests(unittest.TestCase):
 
             def fake_run(cmd: list[str], **_kwargs: object) -> None:
                 calls.append(cmd)
-                if cmd[:3] == ["sops", "updatekeys", "-y"] and cmd[-1].endswith(
-                    "removed.yaml"
+                if (
+                    cmd[:3] == ["sops", "updatekeys", "-y"]
+                    and ".removed." in Path(cmd[-1]).name
                 ):
-                    # Simulate recipient AGE_B removal.
+                    # Simulate recipient AGE_B removal on the staged copy.
                     Path(cmd[-1]).write_text(
                         yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}}),
                         encoding="utf-8",
@@ -118,10 +121,50 @@ class RekeyTests(unittest.TestCase):
                     dry_run=False,
                 )
 
-            self.assertIn(["sops", "updatekeys", "-y", str(removed_secret)], calls)
-            self.assertIn(["sops", "rotate", "-i", str(removed_secret)], calls)
-            self.assertIn(["sops", "updatekeys", "-y", str(unchanged_secret)], calls)
-            self.assertNotIn(["sops", "rotate", "-i", str(unchanged_secret)], calls)
+            updated = [
+                Path(cmd[-1]).name
+                for cmd in calls
+                if cmd[:3] == ["sops", "updatekeys", "-y"]
+            ]
+            rotated = [
+                Path(cmd[-1]).name
+                for cmd in calls
+                if cmd[:3] == ["sops", "rotate", "-i"]
+            ]
+            self.assertTrue(any(".removed." in name for name in updated))
+            self.assertTrue(any(".removed." in name for name in rotated))
+            self.assertTrue(any(".unchanged." in name for name in updated))
+            self.assertFalse(any(".unchanged." in name for name in rotated))
+            self.assertEqual(dvn_sops.secret_age_recipients(removed_secret), {AGE_A})
+
+    def test_rekey_leaves_original_untouched_when_rotate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "secret.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {"sops": {"age": [{"recipient": AGE_A}, {"recipient": AGE_B}]}}
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> None:
+                if cmd[:3] == ["sops", "updatekeys", "-y"]:
+                    Path(cmd[-1]).write_text(
+                        yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}}),
+                        encoding="utf-8",
+                    )
+                    return
+                if cmd[:3] == ["sops", "rotate", "-i"]:
+                    raise RuntimeError("rotate failed")
+
+            with (
+                patch.object(dvn_sops.subprocess, "run", side_effect=fake_run),
+                self.assertRaisesRegex(RuntimeError, "rotate failed"),
+            ):
+                dvn_sops.rekey_secret_file(secret)
+
+            self.assertEqual(dvn_sops.secret_age_recipients(secret), {AGE_A, AGE_B})
+            self.assertEqual(list(Path(directory).iterdir()), [secret])
 
 
 class BootstrapTests(unittest.TestCase):

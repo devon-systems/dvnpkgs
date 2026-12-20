@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,9 +126,11 @@ def _render_creation_rules(
         rules.append((r"^k8s/secrets/.*\.ya?ml$", True))
 
     for path_regex, include_flux in rules:
+        lines.append(f"  - path_regex: {path_regex}")
+        if include_flux:
+            lines.append("    encrypted_regex: ^(data|stringData)$")
         lines.extend(
             [
-                f"  - path_regex: {path_regex}",
                 "    key_groups:",
                 "      - age:",
                 *(f"          - *user_aly_{host}" for host, _ in user_keys),
@@ -256,6 +259,33 @@ def _load_flux_recipient(keys_dir: Path) -> str:
     return flux_recipient
 
 
+def _apply_rekey_and_rotate(secret_file: Path, staged: Path, before: set[str]) -> None:
+    shutil.copy2(secret_file, staged)
+    subprocess.run(["sops", "updatekeys", "-y", str(staged)], check=True)
+    after = secret_age_recipients(staged)
+    if before - after:
+        print(f"rotating data key for {secret_file} (a recipient was removed)")
+        subprocess.run(["sops", "rotate", "-i", str(staged)], check=True)
+    staged.replace(secret_file)
+
+
+def rekey_secret_file(secret_file: Path) -> None:
+    """Rekey a secret atomically, rotating the data key if a recipient was removed."""
+    before = secret_age_recipients(secret_file)
+    descriptor, tmp_name = tempfile.mkstemp(
+        dir=secret_file.parent,
+        prefix=f".{secret_file.stem}.",
+        suffix=secret_file.suffix,
+    )
+    os.close(descriptor)
+    staged = Path(tmp_name)
+    try:
+        _apply_rekey_and_rotate(secret_file, staged, before)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
 def _rekey_secret_files(secrets_dirs: list[Path], *, dry_run: bool) -> None:
     for secret_file in collect_secret_yaml_files(secrets_dirs):
         if not is_sops_encrypted(secret_file):
@@ -264,12 +294,7 @@ def _rekey_secret_files(secrets_dirs: list[Path], *, dry_run: bool) -> None:
             print(f"would rekey {secret_file}")
             continue
         print(f"rekeying {secret_file}")
-        before = secret_age_recipients(secret_file)
-        subprocess.run(["sops", "updatekeys", "-y", str(secret_file)], check=True)
-        after = secret_age_recipients(secret_file)
-        if before - after:
-            print(f"rotating data key for {secret_file} (a recipient was removed)")
-            subprocess.run(["sops", "rotate", "-i", str(secret_file)], check=True)
+        rekey_secret_file(secret_file)
 
 
 def rekey_repository(
