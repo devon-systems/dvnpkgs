@@ -7,6 +7,7 @@ _: {
     mkCiPolicyCheck = import ./_ci-policy-check.nix;
     mkFlakeLockCheck = import ./_flake-lock-check.nix;
     mkFluxRefreshCheck = import ./_flux-refresh-check.nix;
+    mkHostReadmesCheck = import ./_host-readmes-check.nix;
     mkK8sPolicyCheck = import ./_k8s-policy-check.nix;
     mkModuleChecks = import ./_module-checks.nix;
     mkMonitoringChecks = import ./_monitoring-checks.nix;
