@@ -18,6 +18,7 @@ platform_specs := {
 }
 
 required_nix_config_keys := [
+	"allow-import-from-derivation",
 	"connect-timeout",
 	"download-buffer-size",
 	"fallback",
@@ -268,4 +269,19 @@ deny contains msg if {
 	not startswith(uses, "$/")
 	not regex.match(`^[^@]+@[0-9a-f]{40}$`, uses)
 	msg := sprintf("%s: job %s reusable workflow %s must pin a 40-char commit SHA", [path, job_name, uses])
+}
+
+has_valid_timeout(job) if {
+	timeout := object.get(job, "timeout-minutes", 0)
+	is_number(timeout)
+	timeout > 0
+}
+
+deny contains msg if {
+	some item in input
+	path := workflow_path(item.path)
+	some job_name, job in object.get(item.contents, "jobs", {})
+	object.get(job, "uses", "") == ""
+	not has_valid_timeout(job)
+	msg := sprintf("%s: job %s must set a positive timeout-minutes", [path, job_name])
 }
