@@ -216,6 +216,17 @@ deny contains msg if {
 deny contains msg if {
 	some item in input
 	path := workflow_path(item.path)
+	some job_name, job in object.get(item.contents, "jobs", {})
+	some step in object.get(job, "steps", [])
+	step_caches_eval_cache(step)
+	key := object.get(object.get(step, "with", {}), "key", "")
+	not contains(key, "github.workflow")
+	msg := sprintf("%s: job %s eval-cache key must include github.workflow to avoid cross-workflow cache races", [path, job_name])
+}
+
+deny contains msg if {
+	some item in input
+	path := workflow_path(item.path)
 	workflow_installs_nix(item.contents)
 	nix_config := object.get(object.get(item.contents, "env", {}), "NIX_CONFIG", "")
 	some key in required_nix_config_keys

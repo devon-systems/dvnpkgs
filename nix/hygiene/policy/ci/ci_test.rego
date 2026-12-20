@@ -161,6 +161,29 @@ test_pr_nix_without_path_gate_denied if {
 	msgs == {".github/workflows/ci.yml: job plan installs Nix on pull_request without a path gate"}
 }
 
+test_eval_cache_without_workflow_namespace_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				path_check_step,
+				nix_install_step("steps.paths.outputs.run == 'true'"),
+				{
+					"uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+					"with": {
+						"path": "~/.cache/nix/eval-cache-v*",
+						"key": "nix-eval-v1-${{ runner.os }}-${{ hashFiles('flake.lock') }}",
+					},
+				},
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {".github/workflows/ci.yml: job plan eval-cache key must include github.workflow to avoid cross-workflow cache races"}
+}
+
 test_nix_job_without_eval_cache_denied if {
 	bad := [{
 		"path": ".github/workflows/ci.yml",
@@ -230,4 +253,27 @@ test_shared_setup_nix_without_path_gate_denied if {
 	}]
 	msgs := deny with input as bad
 	msgs == {".github/workflows/ci.yml: job plan installs Nix on pull_request without a path gate"}
+}
+
+test_eval_cache_without_workflow_namespace_denied if {
+	bad := [{
+		"path": ".github/workflows/ci.yml",
+		"contents": {
+			"on": {"pull_request": null},
+			"env": {"NIX_CONFIG": valid_nix_config},
+			"jobs": {"plan": {"steps": [
+				path_check_step,
+				nix_install_step("steps.paths.outputs.run == 'true'"),
+				{
+					"uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+					"with": {
+						"path": "~/.cache/nix/eval-cache-v*",
+						"key": "nix-eval-v1-${{ runner.os }}-${{ hashFiles('flake.lock') }}",
+					},
+				},
+			]}},
+		},
+	}]
+	msgs := deny with input as bad
+	msgs == {".github/workflows/ci.yml: job plan eval-cache key must include github.workflow to avoid cross-workflow cache races"}
 }
