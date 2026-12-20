@@ -80,7 +80,7 @@ def is_cached(output: str) -> bool:
             continue
         finally:
             conn.close()
-        if response.status < HTTPStatus.BAD_REQUEST:
+        if response.status == HTTPStatus.OK:
             return True
         if response.status != HTTPStatus.NOT_FOUND:
             print(f"{cache}: HTTP {response.status} for {output}", file=sys.stderr)

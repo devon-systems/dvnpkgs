@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { access, readFile, readdir, writeFile } from "node:fs/promises";
+import {
+  access,
+  readFile,
+  readdir,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 
 const BYTES_PER_GIBIBYTE = 1024 ** 3;
@@ -402,7 +409,14 @@ async function generateHostReadme(
   checkOnly: boolean,
 ): Promise<string | null> {
   const readmePath = join(hostDirectory, "README.md");
-  const existingReadme = await readFile(readmePath, "utf8").catch(() => "");
+  let existingReadme = "";
+  try {
+    existingReadme = await readFile(readmePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
   const manualContent = manualReadmeContent(existingReadme);
   const generatedSection = renderGeneratedSection(
     hostTitle(hostName),
@@ -417,7 +431,14 @@ async function generateHostReadme(
     if (checkOnly) {
       return readmePath;
     }
-    await writeFile(readmePath, nextReadme);
+    const tempPath = join(hostDirectory, `.README.md.${process.pid}.tmp`);
+    try {
+      await writeFile(tempPath, nextReadme, "utf8");
+      await rename(tempPath, readmePath);
+    } catch (error) {
+      await unlink(tempPath).catch(() => {});
+      throw error;
+    }
   }
   return null;
 }
@@ -431,6 +452,8 @@ async function captureDarwinHardware(hostName: string): Promise<void> {
       [
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
         `${hostName}.local`,
         "/usr/sbin/system_profiler",
         "-json",

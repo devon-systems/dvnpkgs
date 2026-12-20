@@ -971,6 +971,8 @@ SECURITY_RULES = {
     "seccomp",
     "privilege-escalation",
     "net-raw",
+    "drop-all",
+    "non-root",
     "host-network",
     "host-pid",
     "host-ipc",
@@ -984,20 +986,26 @@ SECURITY_RULES = {
 def _container_security_deviations(spec: Document, container: Document) -> set[str]:
     deviations: set[str] = set()
     context = container.get("securityContext", {})
+    pod_context = spec.get("securityContext", {})
     seccomp = context.get(
         "seccompProfile",
-        spec.get("securityContext", {}).get("seccompProfile", {}),
+        pod_context.get("seccompProfile", {}),
     )
     if seccomp.get("type") != "RuntimeDefault":
         deviations.add("seccomp")
     if context.get("allowPrivilegeEscalation") is not False:
         deviations.add("privilege-escalation")
+    run_as_non_root = context.get("runAsNonRoot", pod_context.get("runAsNonRoot"))
+    if run_as_non_root is not True:
+        deviations.add("non-root")
     capabilities = context.get("capabilities", {})
-    if "NET_RAW" in capabilities.get("add", []) or not {
-        "NET_RAW",
-        "ALL",
-    }.intersection(capabilities.get("drop", [])):
+    dropped = set(capabilities.get("drop", []))
+    if "NET_RAW" in capabilities.get("add", []) or not {"NET_RAW", "ALL"}.intersection(
+        dropped
+    ):
         deviations.add("net-raw")
+    if "ALL" not in dropped:
+        deviations.add("drop-all")
     if capabilities.get("add"):
         deviations.add("added-capabilities")
     if context.get("privileged"):

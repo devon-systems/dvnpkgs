@@ -122,7 +122,7 @@ def find_cache(output_path: str) -> str | None:
             continue
         finally:
             conn.close()
-        if response.status < HTTPStatus.BAD_REQUEST:
+        if response.status == HTTPStatus.OK:
             return parsed.netloc
         if response.status != HTTPStatus.NOT_FOUND:
             print(f"{cache}: HTTP {response.status} for {output_path}", file=sys.stderr)
