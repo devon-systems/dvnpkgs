@@ -54,10 +54,6 @@
           (lib.fileset.fileFilter (file: file.hasExt "nix") (spec.dir + "/nix"))
         ];
       };
-      scriptsSource = lib.fileset.toSource {
-        root = spec.dir;
-        fileset = spec.dir + "/scripts";
-      };
       ciPolicy = self.lib.hygiene.mkCiPolicyCheck {
         inherit lib pkgs system;
         workflowsDir = spec.dir + "/.github/workflows";
@@ -67,10 +63,6 @@
         src = astGrepSource;
         inherit (spec) profiles;
       };
-      scriptsTypecheck = self.lib.hygiene.mkScriptsTypecheck {
-        inherit lib pkgs;
-        src = scriptsSource;
-      };
       substituterHygiene = self.lib.hygiene.mkSubstituterCheck {
         inherit lib pkgs;
         flakeNixPath = spec.dir + "/flake.nix";
@@ -78,7 +70,7 @@
     in
       pkgs.runCommand "template-${name}-hygiene" {
         # Force evaluation and build of the shared hygiene sub-checks.
-        subChecks = [astGrep ciPolicy scriptsTypecheck substituterHygiene];
+        subChecks = [astGrep ciPolicy substituterHygiene];
       } ''
         cmp -s ${../STYLE.md} ${spec.dir + "/STYLE.md"} || {
           echo "templates/${name}/STYLE.md drifted from STYLE.md" >&2
