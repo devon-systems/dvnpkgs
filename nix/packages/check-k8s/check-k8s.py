@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any, TypedDict
 from urllib.error import URLError
@@ -68,6 +69,8 @@ class Ownership:
     # Owners of SOPS Secrets whose name and namespace are encrypted, keyed
     # by their plaintext lengths; several owners can share one key.
     encrypted_secrets: dict[tuple[int, int], set[str]]
+    # Plaintext data/stringData keys of SOPS Secrets with visible metadata.
+    secret_keys: dict[SecretKey, set[str]] = dataclass_field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -456,6 +459,7 @@ def check_ownership(targets: Targets) -> Ownership:
     owners: dict[tuple[str, str, str, str], str] = {}
     namespaces: dict[str, str] = {}
     secrets: dict[SecretKey, str] = {}
+    secret_keys: dict[SecretKey, set[str]] = {}
     encrypted_secrets: dict[tuple[int, int], set[str]] = {}
     for owner, target in targets.items():
         visible = 0
@@ -475,6 +479,12 @@ def check_ownership(targets: Targets) -> Ownership:
                                 f"Secret {'/'.join(key)}: duplicate owners {secrets[key]} and {owner}"
                             )
                         secrets[key] = owner
+                        data_keys: set[str] = set()
+                        for section in ("data", "stringData"):
+                            mapping = document.get(section)
+                            if isinstance(mapping, dict):
+                                data_keys.update(str(k) for k in mapping)
+                        secret_keys[key] = data_keys
                 elif encrypted_length(fields[0]) in {None, len("Secret")}:
                     # AES-GCM preserves the plaintext length of encrypted metadata.
                     lengths = (
@@ -508,7 +518,10 @@ def check_ownership(targets: Targets) -> Ownership:
             visible += 1
         print(f"Ownership {owner}: {visible} visible resources")
     return Ownership(
-        namespaces=namespaces, secrets=secrets, encrypted_secrets=encrypted_secrets
+        namespaces=namespaces,
+        secrets=secrets,
+        encrypted_secrets=encrypted_secrets,
+        secret_keys=secret_keys,
     )
 
 
@@ -549,6 +562,102 @@ def find_referenced_names(value: object, keys: set[str]) -> Iterator[str]:
     elif isinstance(value, list):
         for child in value:
             yield from find_referenced_names(child, keys)
+
+
+def find_referenced_key_pairs(
+    value: object, keys: set[str]
+) -> Iterator[tuple[str, str]]:
+    """Find (name, key) pairs under the given reference keys in arbitrary values."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if (
+                key in keys
+                and isinstance(child, dict)
+                and isinstance(child.get("name"), str)
+                and isinstance(child.get("key"), str)
+            ):
+                yield (child["name"], child["key"])
+            yield from find_referenced_key_pairs(child, keys)
+    elif isinstance(value, list):
+        for child in value:
+            yield from find_referenced_key_pairs(child, keys)
+
+
+def secret_key_references(document: Document) -> set[tuple[str, str, str]]:
+    """Find explicit Secret (namespace, name, data_key) references."""
+    namespace = document["metadata"].get("namespace", "default")
+    kind, spec = document.get("kind"), document.get("spec", {})
+    references: set[tuple[str, str, str]] = set()
+    if kind == "HelmRelease":
+        target = spec.get("targetNamespace", namespace)
+        references.update(
+            (target, name, data_key)
+            for name, data_key in find_referenced_key_pairs(
+                spec.get("values", {}), {"secretKeyRef"}
+            )
+        )
+        for reference in spec.get("valuesFrom", []):
+            if reference.get("kind", "Secret") == "Secret" and isinstance(
+                reference.get("name"), str
+            ):
+                values_key = reference.get("valuesKey", "values.yaml")
+                if isinstance(values_key, str):
+                    references.add((namespace, reference["name"], values_key))
+    if kind == "ObjectStore" and document["apiVersion"].startswith(
+        "barmancloud.cnpg.io/"
+    ):
+        credentials = spec.get("configuration", {}).get("s3Credentials", {})
+        references.update(
+            (namespace, name, data_key)
+            for name, data_key in find_referenced_key_pairs(
+                credentials,
+                {"accessKeyId", "secretAccessKey", "region", "sessionToken"},
+            )
+        )
+    if kind in {"ClusterIssuer", "Issuer"}:
+        issuer = CERT_MANAGER_NAMESPACE if kind == "ClusterIssuer" else namespace
+        references.update(
+            (issuer, name, data_key)
+            for name, data_key in find_referenced_key_pairs(
+                spec.get("acme", {}).get("solvers", []),
+                {"apiTokenSecretRef", "apiKeySecretRef", "secretAccessKeySecretRef"},
+            )
+        )
+    template = pod_template(document)
+    if template:
+        pod_spec = template["spec"]
+        for container in pod_spec.get("containers", []) + pod_spec.get(
+            "initContainers", []
+        ):
+            for env in container.get("env", []):
+                secret_ref = env.get("valueFrom", {}).get("secretKeyRef")
+                if (
+                    isinstance(secret_ref, dict)
+                    and isinstance(secret_ref.get("name"), str)
+                    and isinstance(secret_ref.get("key"), str)
+                ):
+                    references.add((namespace, secret_ref["name"], secret_ref["key"]))
+        for volume in pod_spec.get("volumes", []):
+            secret_vol = volume.get("secret")
+            if isinstance(secret_vol, dict) and isinstance(
+                secret_vol.get("secretName"), str
+            ):
+                for item in secret_vol.get("items", []):
+                    if isinstance(item, dict) and isinstance(item.get("key"), str):
+                        references.add(
+                            (namespace, secret_vol["secretName"], item["key"])
+                        )
+            for source in volume.get("projected", {}).get("sources", []):
+                proj_secret = source.get("secret")
+                if isinstance(proj_secret, dict) and isinstance(
+                    proj_secret.get("name"), str
+                ):
+                    for item in proj_secret.get("items", []):
+                        if isinstance(item, dict) and isinstance(item.get("key"), str):
+                            references.add(
+                                (namespace, proj_secret["name"], item["key"])
+                            )
+    return references
 
 
 def pod_template(document: Document) -> Document | None:
@@ -708,6 +817,12 @@ def check_prerequisites(
                 if producer != owner and producer not in ancestors[owner]:
                     raise ValueError(
                         f"{owner}: Secret {'/'.join(key)} requires dependency {producer}"
+                    )
+            for ns, secret_name, data_key in secret_key_references(document):
+                available_keys = ownership.secret_keys.get((ns, secret_name))
+                if available_keys is not None and data_key not in available_keys:
+                    raise ValueError(
+                        f"{owner}: Secret {ns}/{secret_name} does not define key {data_key!r}"
                     )
 
 

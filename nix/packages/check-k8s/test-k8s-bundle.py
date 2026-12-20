@@ -289,5 +289,126 @@ class OfflineRenderTests(unittest.TestCase):
             self.assertNotIn("namespace", cluster_role["metadata"])
 
 
+class SecretDataKeyTests(unittest.TestCase):
+    def _targets(self, secret_doc, workload_doc):
+        return {
+            "namespaces": {
+                "path": Path("k8s/namespaces"),
+                "documents": [
+                    {
+                        "apiVersion": "v1",
+                        "kind": "Namespace",
+                        "metadata": {"name": "app"},
+                    }
+                ],
+            },
+            "secrets": {
+                "path": Path("k8s/secrets"),
+                "documents": [secret_doc],
+            },
+            "app": {
+                "path": Path("k8s/app"),
+                "documents": [workload_doc],
+            },
+        }
+
+    def test_matching_secret_key_ref_and_values_from_pass(self):
+        secret = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": "creds", "namespace": "app"},
+            "stringData": {"api-token": "ENC[AES256_GCM,data:aaaa]"},
+            "sops": {"version": "3.9.0"},
+        }
+        deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "app"},
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "web",
+                                "env": [
+                                    {
+                                        "name": "API_TOKEN",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "creds",
+                                                "key": "api-token",
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+        targets = self._targets(secret, deployment)
+        ownership = checker.check_ownership(targets)
+        checker.check_prerequisites(
+            targets,
+            {
+                "namespaces": set(),
+                "secrets": {"namespaces"},
+                "app": {"namespaces", "secrets"},
+            },
+            ownership,
+        )
+
+    def test_missing_secret_key_ref_fails(self):
+        secret = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": "creds", "namespace": "app"},
+            "stringData": {"api-token": "ENC[AES256_GCM,data:aaaa]"},
+            "sops": {"version": "3.9.0"},
+        }
+        deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "app"},
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "web",
+                                "env": [
+                                    {
+                                        "name": "API_TOKEN",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "creds",
+                                                "key": "typo-key",
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+        targets = self._targets(secret, deployment)
+        ownership = checker.check_ownership(targets)
+        with self.assertRaisesRegex(
+            ValueError, "Secret app/creds does not define key 'typo-key'"
+        ):
+            checker.check_prerequisites(
+                targets,
+                {
+                    "namespaces": set(),
+                    "secrets": {"namespaces"},
+                    "app": {"namespaces", "secrets"},
+                },
+                ownership,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
