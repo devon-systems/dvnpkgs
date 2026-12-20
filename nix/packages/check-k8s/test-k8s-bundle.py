@@ -108,10 +108,10 @@ class FluxReleaseTests(unittest.TestCase):
             patch.object(checker.platform, "machine", return_value="x86_64"),
             patch.object(
                 checker,
-                "urlopen",
+                "_fetch_https",
                 side_effect=[
-                    io.BytesIO(f"{checksum}  {self.name}\n".encode()),
-                    io.BytesIO(self.archive),
+                    f"{checksum}  {self.name}\n".encode(),
+                    self.archive,
                 ],
             ) as download,
             patch.object(checker, "render") as render,

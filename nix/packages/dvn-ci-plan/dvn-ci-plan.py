@@ -18,9 +18,7 @@ import json
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -110,23 +108,24 @@ def find_cache(output_path: str) -> str | None:
     for cache in CACHES:
         url = f"{cache}/{digest}.narinfo"
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme != "https":
+        if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError(f"Unsupported cache URL scheme: {url!r}")
-        request = urllib.request.Request(  # noqa: S310 -- scheme verified https
-            url,
-            headers={"User-Agent": USER_AGENT},
-            method="HEAD",
+        conn = http.client.HTTPSConnection(
+            parsed.netloc, timeout=LOOKUP_TIMEOUT_SECONDS
         )
         try:
-            with urllib.request.urlopen(  # noqa: S310 -- scheme verified https
-                request, timeout=LOOKUP_TIMEOUT_SECONDS
-            ):
-                return parsed.netloc
-        except urllib.error.HTTPError as error:
-            if error.code != HTTPStatus.NOT_FOUND:
-                print(f"{cache}: HTTP {error.code} for {output_path}", file=sys.stderr)
+            conn.request("HEAD", parsed.path, headers={"User-Agent": USER_AGENT})
+            response = conn.getresponse()
+            response.read()
         except (OSError, http.client.HTTPException) as error:
             print(f"{cache}: {error!r} for {output_path}", file=sys.stderr)
+            continue
+        finally:
+            conn.close()
+        if response.status < HTTPStatus.BAD_REQUEST:
+            return parsed.netloc
+        if response.status != HTTPStatus.NOT_FOUND:
+            print(f"{cache}: HTTP {response.status} for {output_path}", file=sys.stderr)
     return None
 
 

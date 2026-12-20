@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import http.client
 import io
 import platform
 import re
@@ -12,10 +13,10 @@ import tarfile
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field as dataclass_field
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, TypedDict
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.parse import urljoin, urlparse
 
 import yaml
 
@@ -101,11 +102,42 @@ def resource_name(document: Document) -> str:
     )
 
 
-def _fetch_https(url: str) -> bytes:
-    if not url.startswith("https://"):
-        raise ValueError(f"Expected https:// URL, got: {url}")
-    with urlopen(url, timeout=60) as response:  # noqa: S310
-        return response.read()
+def _fetch_https(url: str, *, max_redirects: int = 5) -> bytes:
+    current = url
+    for _ in range(max_redirects + 1):
+        parsed = urlparse(current)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError(f"Expected https:// URL, got: {current}")
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        conn = http.client.HTTPSConnection(parsed.netloc, timeout=60)
+        try:
+            conn.request("GET", target)
+            response = conn.getresponse()
+            body = response.read()
+        finally:
+            conn.close()
+        if response.status in {
+            HTTPStatus.MOVED_PERMANENTLY,
+            HTTPStatus.FOUND,
+            HTTPStatus.SEE_OTHER,
+            HTTPStatus.TEMPORARY_REDIRECT,
+            HTTPStatus.PERMANENT_REDIRECT,
+        }:
+            location = response.getheader("Location")
+            if not location:
+                raise http.client.HTTPException(
+                    f"Redirect without Location header for {current}"
+                )
+            current = urljoin(current, location)
+            continue
+        if response.status >= HTTPStatus.BAD_REQUEST:
+            raise http.client.HTTPException(
+                f"HTTP {response.status} fetching {current}"
+            )
+        return body
+    raise http.client.HTTPException(f"Too many redirects fetching {url}")
 
 
 def render_flux_release(version: str) -> list[Document]:
@@ -1134,6 +1166,11 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, subprocess.CalledProcessError, URLError) as error:
+    except (
+        ValueError,
+        subprocess.CalledProcessError,
+        OSError,
+        http.client.HTTPException,
+    ) as error:
         print(f"check-k8s: {error}", file=sys.stderr)
         sys.exit(1)

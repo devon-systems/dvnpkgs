@@ -14,8 +14,7 @@ import http.client
 import json
 import subprocess
 import sys
-import urllib.error
-import urllib.request
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import PurePosixPath
@@ -68,21 +67,23 @@ def is_cached(output: str) -> bool:
     digest = PurePosixPath(output).name.split("-", 1)[0]
     for cache in CACHES:
         url = f"{cache}/{digest}.narinfo"
-        if not url.startswith("https://"):
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError(f"Expected https:// cache URL, got: {url}")
-        request = urllib.request.Request(  # noqa: S310
-            url,
-            headers={"User-Agent": USER_AGENT},
-            method="HEAD",
-        )
+        conn = http.client.HTTPSConnection(parsed.netloc, timeout=LOOKUP_TIMEOUT)
         try:
-            with urllib.request.urlopen(request, timeout=LOOKUP_TIMEOUT):  # noqa: S310
-                return True
-        except urllib.error.HTTPError as error:
-            if error.code != HTTPStatus.NOT_FOUND:
-                print(f"{cache}: HTTP {error.code} for {output}", file=sys.stderr)
+            conn.request("HEAD", parsed.path, headers={"User-Agent": USER_AGENT})
+            response = conn.getresponse()
+            response.read()
         except (OSError, http.client.HTTPException) as error:
             print(f"{cache}: {error!r} for {output}", file=sys.stderr)
+            continue
+        finally:
+            conn.close()
+        if response.status < HTTPStatus.BAD_REQUEST:
+            return True
+        if response.status != HTTPStatus.NOT_FOUND:
+            print(f"{cache}: HTTP {response.status} for {output}", file=sys.stderr)
     return False
 
 

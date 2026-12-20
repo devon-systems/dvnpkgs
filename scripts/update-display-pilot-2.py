@@ -5,10 +5,10 @@ import http.client
 import json
 import re
 import subprocess
+from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlparse
 
 SOURCES = Path("nix/packages/display-pilot-2/sources.json")
 API = "https://www.benq.com/api/esupport-tm/getFiles/en_gb/Display%20Pilot%202/en_gb,ge_ge"
@@ -36,11 +36,25 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def latest_release() -> tuple[str, str]:
     """Return the version and encoded download URL of the Linux release."""
-    request = Request(API, headers={"Referer": REFERER, "User-Agent": "Mozilla/5.0"})
-    if not request.full_url.startswith("https://"):
-        raise ValueError(f"Expected https:// API URL, got: {request.full_url}")
-    with urlopen(request, timeout=60) as response:  # noqa: S310
-        files = json.load(response)["response"]["list"]["detail"]
+    parsed = urlparse(API)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Expected https:// API URL, got: {API}")
+    conn = http.client.HTTPSConnection(parsed.netloc, timeout=60)
+    try:
+        conn.request(
+            "GET",
+            parsed.path,
+            headers={"Referer": REFERER, "User-Agent": "Mozilla/5.0"},
+        )
+        response = conn.getresponse()
+        body = response.read()
+    finally:
+        conn.close()
+    if response.status >= HTTPStatus.BAD_REQUEST:
+        raise http.client.HTTPException(
+            f"BenQ API request failed with HTTP {response.status}"
+        )
+    files = json.loads(body)["response"]["list"]["detail"]
     if not isinstance(files, list):
         raise TypeError("Expected a list of files from the BenQ API")
     releases = [
