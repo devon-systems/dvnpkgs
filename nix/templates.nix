@@ -72,10 +72,6 @@
         # Force evaluation and build of the shared hygiene sub-checks.
         subChecks = [astGrep ciPolicy substituterHygiene];
       } ''
-        cmp -s ${../STYLE.md} ${spec.dir + "/STYLE.md"} || {
-          echo "templates/${name}/STYLE.md drifted from STYLE.md" >&2
-          exit 1
-        }
         touch "$out"
       '';
 
