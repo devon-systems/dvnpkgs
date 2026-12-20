@@ -11,6 +11,7 @@ _: {
     mkModuleChecks = import ./_module-checks.nix;
     mkMonitoringChecks = import ./_monitoring-checks.nix;
     mkMonitoringQueryCheck = import ./_monitoring-query-check.nix;
+    mkRenovateCheck = import ./_renovate-check.nix;
     mkScriptsTypecheck = import ./_scripts-typecheck.nix;
     mkSopsPolicyCheck = import ./_sops-policy-check.nix;
     mkSubstituterCheck = import ./_substituter-check.nix;

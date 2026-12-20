@@ -27,6 +27,11 @@
         extraRulesDir = ../policy/ast-grep/rules;
         extraTestsDir = ../policy/ast-grep/tests;
       };
+
+      renovate-config = inputs.dvnpkgs.lib.hygiene.mkRenovateCheck {
+        inherit pkgs;
+        renovateConfig = ../renovate.json;
+      };
     };
   };
 }

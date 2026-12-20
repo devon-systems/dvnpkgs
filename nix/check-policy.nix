@@ -34,6 +34,11 @@
         inherit lib pkgs;
         src = scriptsSource;
       };
+
+      renovate-config = self.lib.hygiene.mkRenovateCheck {
+        inherit pkgs;
+        renovateConfig = ../renovate.json;
+      };
     };
   };
 }
