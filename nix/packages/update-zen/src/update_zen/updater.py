@@ -6,8 +6,13 @@ from pathlib import Path
 
 import httpx
 
-from .models import ArchiveSource, Release, SourcePin, parse_release_version
-from .upstream import (
+from update_zen.models import (
+    ArchiveSource,
+    Release,
+    SourcePin,
+    parse_release_version,
+)
+from update_zen.upstream import (
     download_archive_hash,
     fetch_browser_versions,
     fetch_latest_release,
@@ -42,7 +47,8 @@ def fetch_next_pin(
     )
     if updated.version == current.version and updated != current:
         raise ValueError(
-            f"Pinned release {updated.version} changed upstream; review its archive and metadata manually"
+            f"Pinned release {updated.version} changed upstream; "
+            "review its archive and metadata manually"
         )
     return PinUpdate(pin=updated, release=release)
 

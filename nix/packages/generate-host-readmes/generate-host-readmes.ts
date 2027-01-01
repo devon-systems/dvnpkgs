@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { access, readFile, readdir, writeFile } from "node:fs/promises";
+import {
+  access,
+  readFile,
+  readdir,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 
 const BYTES_PER_GIBIBYTE = 1024 ** 3;
@@ -399,9 +406,17 @@ async function generateHostReadme(
   hostName: string,
   repositoryName: string,
   specifications: HostSpecifications,
-): Promise<void> {
+  checkOnly: boolean,
+): Promise<string | null> {
   const readmePath = join(hostDirectory, "README.md");
-  const existingReadme = await readFile(readmePath, "utf8").catch(() => "");
+  let existingReadme = "";
+  try {
+    existingReadme = await readFile(readmePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
   const manualContent = manualReadmeContent(existingReadme);
   const generatedSection = renderGeneratedSection(
     hostTitle(hostName),
@@ -413,8 +428,19 @@ async function generateHostReadme(
     .join("\n");
 
   if (nextReadme !== existingReadme) {
-    await writeFile(readmePath, nextReadme);
+    if (checkOnly) {
+      return readmePath;
+    }
+    const tempPath = join(hostDirectory, `.README.md.${process.pid}.tmp`);
+    try {
+      await writeFile(tempPath, nextReadme, "utf8");
+      await rename(tempPath, readmePath);
+    } catch (error) {
+      await unlink(tempPath).catch(() => {});
+      throw error;
+    }
   }
+  return null;
 }
 
 async function captureDarwinHardware(hostName: string): Promise<void> {
@@ -426,6 +452,8 @@ async function captureDarwinHardware(hostName: string): Promise<void> {
       [
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
         `${hostName}.local`,
         "/usr/sbin/system_profiler",
         "-json",
@@ -446,21 +474,55 @@ async function captureDarwinHardware(hostName: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  process.chdir(repositoryRoot());
-  const repositoryName = repositoryTitle();
-
   const args = process.argv.slice(2);
-  if (args.length !== 0) {
-    const hostName = args[1];
-    if (
-      args.length !== 2 ||
-      args[0] !== "--capture-darwin" ||
-      hostName === undefined ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(hostName)
-    ) {
-      throw new Error("Usage: generate-host-readmes [--capture-darwin HOST]");
+  let checkOnly = false;
+  let explicitRepoName: string | null = null;
+  let captureHost: string | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--check") {
+      checkOnly = true;
+    } else if (arg === "--repo-name") {
+      const value = args[i + 1];
+      if (value === undefined || value.trim() === "") {
+        throw new Error(
+          "Usage: generate-host-readmes [--check] [--repo-name NAME] [--capture-darwin HOST]",
+        );
+      }
+      explicitRepoName = value;
+      i += 1;
+    } else if (arg === "--capture-darwin") {
+      const hostName = args[i + 1];
+      if (
+        hostName === undefined ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(hostName)
+      ) {
+        throw new Error(
+          "Usage: generate-host-readmes [--check] [--repo-name NAME] [--capture-darwin HOST]",
+        );
+      }
+      captureHost = hostName;
+      i += 1;
+    } else {
+      throw new Error(
+        "Usage: generate-host-readmes [--check] [--repo-name NAME] [--capture-darwin HOST]",
+      );
     }
-    await captureDarwinHardware(hostName);
+  }
+
+  if (checkOnly && captureHost !== null) {
+    throw new Error("--check cannot be combined with --capture-darwin");
+  }
+
+  if (explicitRepoName === null) {
+    process.chdir(repositoryRoot());
+  }
+  const repositoryName =
+    explicitRepoName !== null ? hostTitle(explicitRepoName) : repositoryTitle();
+
+  if (captureHost !== null) {
+    await captureDarwinHardware(captureHost);
   }
 
   const nixosHosts = await hostNames(FACTER_HOSTS_DIRECTORY);
@@ -470,17 +532,25 @@ async function main(): Promise<void> {
       "The current repository does not contain NixOS or Darwin hosts.",
     );
   }
+  const staleReadmes: string[] = [];
   for (const hostName of nixosHosts.sort()) {
     const hostDirectory = join(FACTER_HOSTS_DIRECTORY, hostName);
     if (await hasReport(hostDirectory, "facter.json")) {
       const report = JSON.parse(
         await readFile(join(hostDirectory, "facter.json"), "utf8"),
       ) as FacterReport;
-      await generateHostReadme(hostDirectory, hostName, repositoryName, {
-        platform: "NixOS",
-        model: describeModel(report),
-        rows: specificationsFor(report),
-      });
+      const stale = await generateHostReadme(
+        hostDirectory,
+        hostName,
+        repositoryName,
+        {
+          platform: "NixOS",
+          model: describeModel(report),
+          rows: specificationsFor(report),
+        },
+        checkOnly,
+      );
+      if (stale !== null) staleReadmes.push(stale);
     }
   }
   for (const hostName of darwinHosts.sort()) {
@@ -489,13 +559,21 @@ async function main(): Promise<void> {
       const report = JSON.parse(
         await readFile(join(hostDirectory, "system-profiler.json"), "utf8"),
       ) as DarwinReport;
-      await generateHostReadme(
+      const stale = await generateHostReadme(
         hostDirectory,
         hostName,
         repositoryName,
         darwinSpecificationsFor(report),
+        checkOnly,
       );
+      if (stale !== null) staleReadmes.push(stale);
     }
+  }
+
+  if (staleReadmes.length > 0) {
+    throw new Error(
+      `Out-of-date host README(s): ${staleReadmes.join(", ")}. Run \`nix run github:devon-systems/dvnpkgs#generate-host-readmes\`.`,
+    );
   }
 }
 

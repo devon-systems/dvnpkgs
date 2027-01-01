@@ -12,5 +12,3 @@ Before committing, run:
 nix fmt
 nix flake check
 ```
-
-See [STYLE.md](STYLE.md) for layout and Nix conventions.

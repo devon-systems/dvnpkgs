@@ -6,9 +6,12 @@
   perSystem = {
     lib,
     pkgs,
+    system,
     ...
-  }: {
-    checks = {
+  }: let
+    isLinux = lib.hasSuffix "-linux" system;
+  in {
+    checks = lib.optionalAttrs isLinux {
       flake-lock-hygiene = self.lib.hygiene.mkFlakeLockCheck {
         inherit inputs lib pkgs;
         flakeLockPath = ../flake.lock;

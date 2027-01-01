@@ -119,6 +119,26 @@ test("generation handles both platforms, preserves manual sections, and is repea
     generate();
     expect(await readFile(join(darwin, "README.md"), "utf8")).toBe(first);
     expect(await readFile(join(linux, "README.md"), "utf8")).toBe(nixos);
+
+    const check = (extraArgs: string[] = []) =>
+      execFileSync(
+        process.execPath,
+        [
+          join(import.meta.dir, "generate-host-readmes.ts"),
+          "--check",
+          ...extraArgs,
+        ],
+        { cwd: root, stdio: "pipe" },
+      );
+
+    // Up-to-date READMEs pass --check (including without git via --repo-name).
+    check();
+
+    // Hand-editing generated specs fails --check without modifying disk.
+    const edited = first.replace("Apple A18 Pro — 6 cores", "Hand Edited CPU");
+    await writeFile(join(darwin, "README.md"), edited);
+    expect(() => check()).toThrow();
+    expect(await readFile(join(darwin, "README.md"), "utf8")).toBe(edited);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

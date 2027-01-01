@@ -47,8 +47,8 @@ def properties(backup: Backup) -> dict[str, str]:
     if backup.scope == "user":
         command.append("--user")
     output = subprocess.check_output(
-        command
-        + [
+        [
+            *command,
             "show",
             f"restic-backups-{backup.name}.service",
             (
@@ -90,7 +90,7 @@ def read_values(path: Path) -> dict[str, float]:
     """Read prior outcomes, including metrics written under cluster prefixes."""
     values = dict.fromkeys(FIELDS, math.nan)
     if path.exists():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             if line.startswith("#") or "_backup_" not in line:
                 continue
             metric, value = line.rsplit(" ", 1)
@@ -112,7 +112,7 @@ def write_values(backup: Backup, values: dict[str, float]) -> None:
     )
     descriptor, temporary = tempfile.mkstemp(dir=backup.directory, suffix=".tmp")
     try:
-        with os.fdopen(descriptor, "w") as output:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             os.fchmod(output.fileno(), 0o644)
             for field, value in {"job_info": 1.0, **values}.items():
                 sample = "NaN" if math.isnan(value) else repr(value)
@@ -120,7 +120,7 @@ def write_values(backup: Backup, values: dict[str, float]) -> None:
                 output.write(f"{PREFIX}{field}{{{labels}}} {sample}\n")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, backup.path("prom"))
+        Path(temporary).replace(backup.path("prom"))
         directory_fd = os.open(backup.directory, os.O_DIRECTORY)
         try:
             os.fsync(directory_fd)
@@ -130,34 +130,41 @@ def write_values(backup: Backup, values: dict[str, float]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def _resolve_completion(
+    backup: Backup, action: Action, pending: Path
+) -> Completion | None:
+    if action == "complete":
+        completion = completed_result(backup)
+        if completion is None:
+            raise RuntimeError(f"Backup {backup.name} has not finished")
+        return completion
+    if pending.exists():
+        state = properties(backup)
+        if state.get("ActiveState") not in {"inactive", "failed"}:
+            return None
+        completion = completed_result(backup, historical=True)
+        if completion is None or int(completion[0]) < int(pending.stat().st_mtime):
+            return time.time(), False
+        return completion
+    if not backup.path("prom").exists():
+        try:
+            return completed_result(backup, historical=True)
+        except (KeyError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Cannot seed {backup.name}: {error}", file=sys.stderr)
+    return None
+
+
 def report(backup: Backup, action: Action = "complete") -> None:
     """Preserve prior success across failures, interruptions, and boot seeding."""
     backup.directory.mkdir(parents=True, exist_ok=True)
-    with backup.path("lock").open("a") as lock:
+    with backup.path("lock").open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending = backup.path("running")
         if action == "start":
             pending.touch()
             return
         values = read_values(backup.path("prom"))
-        completion = None
-        if action == "complete":
-            completion = completed_result(backup)
-            if completion is None:
-                raise RuntimeError(f"Backup {backup.name} has not finished")
-        elif pending.exists():
-            state = properties(backup)
-            if state.get("ActiveState") in {"inactive", "failed"}:
-                completion = completed_result(backup, historical=True)
-                if completion is None or int(completion[0]) < int(
-                    pending.stat().st_mtime
-                ):
-                    completion = time.time(), False
-        elif not backup.path("prom").exists():
-            try:
-                completion = completed_result(backup, historical=True)
-            except (KeyError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Cannot seed {backup.name}: {error}", file=sys.stderr)
+        completion = _resolve_completion(backup, action, pending)
         if completion is not None:
             timestamp, success = completion
             values["last_completion_timestamp_seconds"] = timestamp
@@ -228,7 +235,7 @@ def main() -> int:
                 continue
             if any(
                 line.startswith(PREFIX + "job_info{")
-                for line in path.read_text().splitlines()
+                for line in path.read_text(encoding="utf-8").splitlines()
             ):
                 path.unlink()
     return int(failed)

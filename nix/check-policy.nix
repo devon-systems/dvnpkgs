@@ -6,13 +6,6 @@
     ...
   }: let
     isLinux = lib.hasSuffix "-linux" system;
-    ciPolicySource = lib.fileset.toSource {
-      root = ../.;
-      fileset = lib.fileset.unions [
-        ../.github/workflows
-        ../policy/ci
-      ];
-    };
     astGrepSource = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [
@@ -20,33 +13,50 @@
         (lib.fileset.fileFilter (file: file.hasExt "nix") ./.)
       ];
     };
-    scriptsSource = lib.fileset.toSource {
+    pythonSource = lib.fileset.toSource {
       root = ../.;
-      fileset = ../scripts;
+      fileset = lib.fileset.unions [
+        (lib.fileset.fileFilter (file: file.hasExt "py") ../scripts)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/backup-metrics)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/btrfs-metrics)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/check-k8s)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-ci-plan)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-k8s)
+        (lib.fileset.fileFilter (file: file.hasExt "py") ./packages/dvn-sops)
+      ];
     };
   in {
-    checks.ci-policy =
-      pkgs.runCommand "ci-policy" {
-        nativeBuildInputs =
-          [pkgs.conftest]
-          ++ lib.optional isLinux pkgs.zizmor;
-      } ''
-        cd ${ciPolicySource}
-        conftest verify --policy policy/ci
-        conftest test --combine --policy policy/ci .github/workflows/*.yml
-        ${lib.optionalString isLinux "zizmor --offline .github/workflows"}
-        touch "$out"
-      '';
+    checks = lib.optionalAttrs isLinux {
+      ci-policy = self.lib.hygiene.mkCiPolicyCheck {
+        inherit lib pkgs system;
+        workflowsDir = ../.github/workflows;
+      };
 
-    checks.ast-grep = self.lib.hygiene.mkAstGrepCheck {
-      inherit lib pkgs;
-      src = astGrepSource;
-      profiles = ["core"];
-    };
+      ast-grep = self.lib.hygiene.mkAstGrepCheck {
+        inherit lib pkgs;
+        src = astGrepSource;
+        profiles = ["core"];
+      };
 
-    checks.scripts-typecheck = self.lib.hygiene.mkScriptsTypecheck {
-      inherit lib pkgs;
-      src = scriptsSource;
+      python-quality = self.lib.hygiene.mkPythonCheck {
+        inherit lib pkgs;
+        src = pythonSource;
+        paths = [
+          "scripts"
+          "nix/packages/backup-metrics"
+          "nix/packages/btrfs-metrics"
+          "nix/packages/check-k8s"
+          "nix/packages/dvn-ci-plan"
+          "nix/packages/dvn-k8s"
+          "nix/packages/dvn-sops"
+        ];
+        python = pkgs.python3.withPackages (py: [py.pyyaml]);
+      };
+
+      renovate-config = self.lib.hygiene.mkRenovateCheck {
+        inherit pkgs;
+        renovateConfig = ../renovate.json;
+      };
     };
   };
 }

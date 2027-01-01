@@ -17,5 +17,5 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     with:
       package: display-pilot-2
-      command: nix develop -c python scripts/update-display-pilot-2.py --report "$RUNNER_TEMP/update-pr.json"
+      updater: display-pilot-2
       paths: nix/packages/display-pilot-2/sources.json

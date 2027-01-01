@@ -5,10 +5,10 @@ import http.client
 import json
 import re
 import subprocess
+from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlparse
 
 SOURCES = Path("nix/packages/display-pilot-2/sources.json")
 API = "https://www.benq.com/api/esupport-tm/getFiles/en_gb/Display%20Pilot%202/en_gb,ge_ge"
@@ -36,9 +36,25 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def latest_release() -> tuple[str, str]:
     """Return the version and encoded download URL of the Linux release."""
-    request = Request(API, headers={"Referer": REFERER, "User-Agent": "Mozilla/5.0"})
-    with urlopen(request, timeout=60) as response:
-        files = json.load(response)["response"]["list"]["detail"]
+    parsed = urlparse(API)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Expected https:// API URL, got: {API}")
+    conn = http.client.HTTPSConnection(parsed.netloc, timeout=60)
+    try:
+        conn.request(
+            "GET",
+            parsed.path,
+            headers={"Referer": REFERER, "User-Agent": "Mozilla/5.0"},
+        )
+        response = conn.getresponse()
+        body = response.read()
+    finally:
+        conn.close()
+    if response.status >= HTTPStatus.BAD_REQUEST:
+        raise http.client.HTTPException(
+            f"BenQ API request failed with HTTP {response.status}"
+        )
+    files = json.loads(body)["response"]["list"]["detail"]
     if not isinstance(files, list):
         raise TypeError("Expected a list of files from the BenQ API")
     releases = [
@@ -107,6 +123,31 @@ def report(current: dict[str, str], updated: dict[str, str]) -> dict[str, object
     }
 
 
+def _run_update(arguments: argparse.Namespace) -> None:
+    current = json.loads(SOURCES.read_text(encoding="utf-8"))
+    if not isinstance(current, dict) or any(
+        not isinstance(value, str) for value in current.values()
+    ):
+        raise ValueError("Expected a JSON object containing string pins")
+    validate_pin(current)
+    updated = fetch_next_pin(current)
+    if arguments.check:
+        print(json.dumps(updated, indent=2))
+        return
+    if updated != current:
+        with TemporaryDirectory(dir=SOURCES.parent) as directory:
+            temporary = Path(directory) / SOURCES.name
+            temporary.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(SOURCES)
+        print(f"Updated Display Pilot 2 to {updated['version']}")
+    else:
+        print("Display Pilot 2 is current")
+    if arguments.report:
+        arguments.report.write_text(
+            json.dumps(report(current, updated)) + "\n", encoding="utf-8"
+        )
+
+
 def main() -> None:
     """Preview or apply a release update and optionally write PR metadata."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -119,26 +160,7 @@ def main() -> None:
     arguments = parser.parse_args()
 
     try:
-        current = json.loads(SOURCES.read_text())
-        if not isinstance(current, dict) or any(
-            not isinstance(value, str) for value in current.values()
-        ):
-            raise ValueError("Expected a JSON object containing string pins")
-        validate_pin(current)
-        updated = fetch_next_pin(current)
-        if arguments.check:
-            print(json.dumps(updated, indent=2))
-            return
-        if updated != current:
-            with TemporaryDirectory(dir=SOURCES.parent) as directory:
-                temporary = Path(directory) / SOURCES.name
-                temporary.write_text(json.dumps(updated, indent=2) + "\n")
-                temporary.replace(SOURCES)
-            print(f"Updated Display Pilot 2 to {updated['version']}")
-        else:
-            print("Display Pilot 2 is current")
-        if arguments.report:
-            arguments.report.write_text(json.dumps(report(current, updated)) + "\n")
+        _run_update(arguments)
     except (
         OSError,
         ValueError,

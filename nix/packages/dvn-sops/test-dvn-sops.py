@@ -24,7 +24,7 @@ AGE_FLUX = "age1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
 
 class SopsConfigRenderTests(unittest.TestCase):
-    def test_render_with_flux_resolves_anchors(self):
+    def test_render_with_flux_resolves_anchors(self) -> None:
         rendered = dvn_sops.render_sops_config(
             user_keys=[("fortree", AGE_A)],
             host_keys=[("mauville", AGE_B)],
@@ -35,10 +35,12 @@ class SopsConfigRenderTests(unittest.TestCase):
         self.assertEqual(parsed["stores"]["yaml"]["indent"], 2)
         rules = parsed["creation_rules"]
         self.assertEqual(len(rules), 2)
+        self.assertNotIn("encrypted_regex", rules[0])
         self.assertEqual(rules[0]["key_groups"][0]["age"], [AGE_A, AGE_B])
+        self.assertEqual(rules[1]["encrypted_regex"], "^(data|stringData)$")
         self.assertEqual(rules[1]["key_groups"][0]["age"], [AGE_A, AGE_B, AGE_FLUX])
 
-    def test_render_without_flux_omits_k8s_rule(self):
+    def test_render_without_flux_omits_k8s_rule(self) -> None:
         rendered = dvn_sops.render_sops_config(
             user_keys=[("fortree", AGE_A)],
             host_keys=[],
@@ -51,7 +53,7 @@ class SopsConfigRenderTests(unittest.TestCase):
 
 
 class RekeyTests(unittest.TestCase):
-    def test_rekey_rotates_only_when_recipient_removed(self):
+    def test_rekey_rotates_only_when_recipient_removed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             keys_dir = root / "keys"
@@ -61,22 +63,28 @@ class RekeyTests(unittest.TestCase):
             secrets_dir.mkdir()
             k8s_secrets_dir.mkdir(parents=True)
 
-            (keys_dir / "aly_fortree.pub").write_text("ssh-ed25519 AAAA\n")
-            (keys_dir / "root_mauville.pub").write_text("ssh-ed25519 BBBB\n")
-            (keys_dir / "flux_k8s.pub").write_text(AGE_FLUX + "\n")
+            (keys_dir / "aly_fortree.pub").write_text(
+                "ssh-ed25519 AAAA\n", encoding="utf-8"
+            )
+            (keys_dir / "root_mauville.pub").write_text(
+                "ssh-ed25519 BBBB\n", encoding="utf-8"
+            )
+            (keys_dir / "flux_k8s.pub").write_text(AGE_FLUX + "\n", encoding="utf-8")
 
             removed_secret = secrets_dir / "removed.yaml"
             removed_secret.write_text(
                 yaml.safe_dump(
                     {"sops": {"age": [{"recipient": AGE_A}, {"recipient": AGE_B}]}}
-                )
+                ),
+                encoding="utf-8",
             )
             unchanged_secret = secrets_dir / "unchanged.yaml"
             unchanged_secret.write_text(
-                yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}})
+                yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}}),
+                encoding="utf-8",
             )
             plain_file = k8s_secrets_dir / "kustomization.yaml"
-            plain_file.write_text("resources: []\n")
+            plain_file.write_text("resources: []\n", encoding="utf-8")
 
             calls: list[list[str]] = []
 
@@ -88,14 +96,16 @@ class RekeyTests(unittest.TestCase):
                     return json.dumps({"encrypted": encrypted})
                 raise AssertionError(f"Unexpected capture command: {cmd}")
 
-            def fake_run(cmd: list[str], check: bool = False) -> None:
+            def fake_run(cmd: list[str], **_kwargs: object) -> None:
                 calls.append(cmd)
-                if cmd[:3] == ["sops", "updatekeys", "-y"] and cmd[-1].endswith(
-                    "removed.yaml"
+                if (
+                    cmd[:3] == ["sops", "updatekeys", "-y"]
+                    and ".removed." in Path(cmd[-1]).name
                 ):
-                    # Simulate recipient AGE_B removal.
+                    # Simulate recipient AGE_B removal on the staged copy.
                     Path(cmd[-1]).write_text(
-                        yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}})
+                        yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}}),
+                        encoding="utf-8",
                     )
 
             with (
@@ -111,19 +121,59 @@ class RekeyTests(unittest.TestCase):
                     dry_run=False,
                 )
 
-            self.assertIn(["sops", "updatekeys", "-y", str(removed_secret)], calls)
-            self.assertIn(["sops", "rotate", "-i", str(removed_secret)], calls)
-            self.assertIn(["sops", "updatekeys", "-y", str(unchanged_secret)], calls)
-            self.assertNotIn(["sops", "rotate", "-i", str(unchanged_secret)], calls)
+            updated = [
+                Path(cmd[-1]).name
+                for cmd in calls
+                if cmd[:3] == ["sops", "updatekeys", "-y"]
+            ]
+            rotated = [
+                Path(cmd[-1]).name
+                for cmd in calls
+                if cmd[:3] == ["sops", "rotate", "-i"]
+            ]
+            self.assertTrue(any(".removed." in name for name in updated))
+            self.assertTrue(any(".removed." in name for name in rotated))
+            self.assertTrue(any(".unchanged." in name for name in updated))
+            self.assertFalse(any(".unchanged." in name for name in rotated))
+            self.assertEqual(dvn_sops.secret_age_recipients(removed_secret), {AGE_A})
+
+    def test_rekey_leaves_original_untouched_when_rotate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "secret.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {"sops": {"age": [{"recipient": AGE_A}, {"recipient": AGE_B}]}}
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> None:
+                if cmd[:3] == ["sops", "updatekeys", "-y"]:
+                    Path(cmd[-1]).write_text(
+                        yaml.safe_dump({"sops": {"age": [{"recipient": AGE_A}]}}),
+                        encoding="utf-8",
+                    )
+                    return
+                if cmd[:3] == ["sops", "rotate", "-i"]:
+                    raise RuntimeError("rotate failed")
+
+            with (
+                patch.object(dvn_sops.subprocess, "run", side_effect=fake_run),
+                self.assertRaisesRegex(RuntimeError, "rotate failed"),
+            ):
+                dvn_sops.rekey_secret_file(secret)
+
+            self.assertEqual(dvn_sops.secret_age_recipients(secret), {AGE_A, AGE_B})
+            self.assertEqual(list(Path(directory).iterdir()), [secret])
 
 
 class BootstrapTests(unittest.TestCase):
-    def test_bootstrap_sets_0600_and_creates_macos_symlink(self):
+    def test_bootstrap_sets_0600_and_creates_macos_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             ssh_key = home / ".ssh/id_ed25519"
             ssh_key.parent.mkdir(parents=True)
-            ssh_key.write_text("PRIVATE\n")
+            ssh_key.write_text("PRIVATE\n", encoding="utf-8")
             key_file = home / ".config/sops/age/keys.txt"
 
             def fake_run_capture(cmd: list[str]) -> str:
@@ -142,14 +192,14 @@ class BootstrapTests(unittest.TestCase):
                 )
 
             self.assertEqual(recipient, AGE_A)
-            self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(key_file.stat().st_mode), 0o600)
             link_path = home / "Library/Application Support/sops/age/keys.txt"
             self.assertTrue(link_path.is_symlink())
             self.assertEqual(link_path.resolve(), key_file.resolve())
 
 
 class RecipientsDataTests(unittest.TestCase):
-    def test_recipients_data_with_and_without_flux(self):
+    def test_recipients_data_with_and_without_flux(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             old_cwd = Path.cwd()
@@ -158,13 +208,17 @@ class RecipientsDataTests(unittest.TestCase):
                 Path("keys").mkdir()
                 Path("secrets").mkdir()
                 Path("k8s/secrets").mkdir(parents=True)
-                Path("keys/aly_fortree.pub").write_text("ssh-ed25519 A\n")
-                Path("keys/root_mauville.pub").write_text("ssh-ed25519 B\n")
-                Path("keys/flux_k8s.pub").write_text(AGE_FLUX + "\n")
-                Path("secrets/app.yaml").write_text("k: v\n")
-                Path("k8s/secrets/ns.yaml").write_text("k: v\n")
+                Path("keys/aly_fortree.pub").write_text(
+                    "ssh-ed25519 A\n", encoding="utf-8"
+                )
+                Path("keys/root_mauville.pub").write_text(
+                    "ssh-ed25519 B\n", encoding="utf-8"
+                )
+                Path("keys/flux_k8s.pub").write_text(AGE_FLUX + "\n", encoding="utf-8")
+                Path("secrets/app.yaml").write_text("k: v\n", encoding="utf-8")
+                Path("k8s/secrets/ns.yaml").write_text("k: v\n", encoding="utf-8")
                 active = Path("active.json")
-                active.write_text(json.dumps(["fortree", "mauville"]))
+                active.write_text(json.dumps(["fortree", "mauville"]), encoding="utf-8")
 
                 with patch.object(
                     dvn_sops,
@@ -196,6 +250,109 @@ class RecipientsDataTests(unittest.TestCase):
                 )
             finally:
                 os.chdir(old_cwd)
+
+
+class VerifyHostSecretsTests(unittest.TestCase):
+    def test_valid_flat_and_nested_keys_with_matching_recipient_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "root_canalave.pub").write_text(
+                "ssh-ed25519 HOST\n", encoding="utf-8"
+            )
+            secret = root / "app.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {
+                        "TOKEN": "ENC[AES256_GCM,...]",
+                        "nested": {"api_key": "ENC[AES256_GCM,...]"},
+                        "sops": {"age": [{"recipient": AGE_B}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "token",
+                            "key": "TOKEN",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        },
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "nested-key",
+                            "key": "nested/api_key",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        },
+                        {
+                            "scope": "nixosConfigurations.canalave",
+                            "recipientKey": "root_canalave",
+                            "name": "raw-blob",
+                            "key": "",
+                            "format": "binary",
+                            "sopsFile": str(secret),
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(dvn_sops, "ssh_pub_to_age", return_value=AGE_B):
+                errors = dvn_sops.verify_host_secrets(
+                    keys_dir=keys_dir, manifest_path=manifest
+                )
+            self.assertEqual(errors, [])
+
+    def test_missing_yaml_key_and_missing_recipient_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "root_oldale.pub").write_text(
+                "ssh-ed25519 OLDALE\n", encoding="utf-8"
+            )
+            secret = root / "app.yaml"
+            secret.write_text(
+                yaml.safe_dump(
+                    {
+                        "REAL_KEY": "ENC[AES256_GCM,...]",
+                        "sops": {"age": [{"recipient": AGE_A}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {
+                            "scope": "nixosConfigurations.oldale",
+                            "recipientKey": "root_oldale",
+                            "name": "typo-secret",
+                            "key": "TYPO_KEY",
+                            "format": "yaml",
+                            "sopsFile": str(secret),
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(dvn_sops, "ssh_pub_to_age", return_value=AGE_B):
+                errors = dvn_sops.verify_host_secrets(
+                    keys_dir=keys_dir, manifest_path=manifest
+                )
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("not encrypted for keys/root_oldale.pub" in e for e in errors)
+            )
+            self.assertTrue(any("key 'TYPO_KEY' not found" in e for e in errors))
 
 
 if __name__ == "__main__":

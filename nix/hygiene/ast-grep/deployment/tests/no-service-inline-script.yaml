@@ -1,0 +1,56 @@
+id: no-service-inline-script
+valid:
+  - |
+    {lib, pkgs, ...}: let
+      heartbeat = pkgs.writeShellApplication {
+        name = "observability-canary";
+        runtimeInputs = [pkgs.coreutils];
+        text = ''echo "ok"'';
+      };
+    in {
+      systemd.services.observability-canary = {
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = lib.getExe heartbeat;
+        };
+      };
+    }
+  - |
+    {
+      launchd.daemons.alloy.serviceConfig.ProgramArguments = ["/bin/echo" "hi"];
+    }
+  - |
+    {
+      foo.bar.script = "not a systemd or launchd service";
+    }
+invalid:
+  - |
+    {
+      systemd.services.observability-canary = {
+        script = ''
+          echo "hi"
+        '';
+      };
+    }
+  - |
+    {
+      systemd.services.k3s.preStart = ''
+        sleep 1
+      '';
+    }
+  - |
+    {
+      launchd.daemons.alloy = {
+        script = ''
+          /bin/mkdir -p /var/lib/alloy
+        '';
+      };
+    }
+  - |
+    {
+      systemd.services = {
+        foo = {
+          script = ''echo "hi"'';
+        };
+      };
+    }

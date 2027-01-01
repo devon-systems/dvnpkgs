@@ -4,7 +4,7 @@ import hashlib
 
 import httpx
 
-from .models import BrowserVersions, Release, ReleaseAsset, sha256_sri
+from update_zen.models import BrowserVersions, Release, ReleaseAsset, sha256_sri
 
 
 def fetch_latest_release(client: httpx.Client, token: str | None) -> Release:
@@ -17,7 +17,12 @@ def fetch_latest_release(client: httpx.Client, token: str | None) -> Release:
         headers=headers,
     )
     response.raise_for_status()
-    return Release.model_validate_json(response.content)
+    release = Release.model_validate_json(response.content)
+    if release.draft or release.prerelease:
+        raise ValueError(
+            f"Release {release.tag_name} must be a published, non-prerelease build"
+        )
+    return release
 
 
 def fetch_browser_versions(client: httpx.Client, version: str) -> BrowserVersions:

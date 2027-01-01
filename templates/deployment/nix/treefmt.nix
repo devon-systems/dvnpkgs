@@ -1,4 +1,4 @@
-_: {
+{inputs, ...}: {
   perSystem = {
     lib,
     system,
@@ -7,8 +7,12 @@ _: {
     isLinux = lib.hasSuffix "-linux" system;
   in {
     treefmt.config = {
+      settings.formatter = {
+        ruff-check.options = ["--config" "${inputs.dvnpkgs.lib.hygiene.ruffConfig}"];
+        ruff-format.options = ["--config" "${inputs.dvnpkgs.lib.hygiene.ruffConfig}"];
+      };
       programs = {
-        actionlint.enable = isLinux;
+        actionlint.enable = true;
         alejandra.enable = true;
         deadnix.enable = true;
         opa.enable = isLinux;

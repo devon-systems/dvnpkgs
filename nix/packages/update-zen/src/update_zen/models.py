@@ -2,7 +2,7 @@
 
 import base64
 import re
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
 
@@ -48,8 +48,8 @@ class Release(BaseModel):
     tag_name: ZenVersion
     html_url: HttpUrl
     body: str | None = None
-    draft: Literal[False]
-    prerelease: Literal[False]
+    draft: bool
+    prerelease: bool
     assets: list[ReleaseAsset]
 
     def linux_archive(self) -> ReleaseAsset:

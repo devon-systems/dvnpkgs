@@ -35,7 +35,6 @@
     system,
     ...
   }: let
-    isLinux = lib.hasSuffix "-linux" system;
     templateSpecs = {
       default = {
         dir = ../templates/default;
@@ -55,25 +54,14 @@
           (lib.fileset.fileFilter (file: file.hasExt "nix") (spec.dir + "/nix"))
         ];
       };
-      scriptsSource = lib.fileset.toSource {
-        root = spec.dir;
-        fileset = spec.dir + "/scripts";
-      };
-      ciPolicySource = lib.fileset.toSource {
-        root = spec.dir;
-        fileset = lib.fileset.unions [
-          (spec.dir + "/.github/workflows")
-          (spec.dir + "/policy/ci")
-        ];
+      ciPolicy = self.lib.hygiene.mkCiPolicyCheck {
+        inherit lib pkgs system;
+        workflowsDir = spec.dir + "/.github/workflows";
       };
       astGrep = self.lib.hygiene.mkAstGrepCheck {
         inherit lib pkgs;
         src = astGrepSource;
         inherit (spec) profiles;
-      };
-      scriptsTypecheck = self.lib.hygiene.mkScriptsTypecheck {
-        inherit lib pkgs;
-        src = scriptsSource;
       };
       substituterHygiene = self.lib.hygiene.mkSubstituterCheck {
         inherit lib pkgs;
@@ -81,27 +69,19 @@
       };
     in
       pkgs.runCommand "template-${name}-hygiene" {
-        nativeBuildInputs =
-          [pkgs.conftest]
-          ++ lib.optional isLinux pkgs.zizmor;
         # Force evaluation and build of the shared hygiene sub-checks.
-        subChecks = [astGrep scriptsTypecheck substituterHygiene];
+        subChecks = [astGrep ciPolicy substituterHygiene];
       } ''
-        cmp -s ${../STYLE.md} ${spec.dir + "/STYLE.md"} || {
-          echo "templates/${name}/STYLE.md drifted from STYLE.md" >&2
-          exit 1
-        }
-        cd ${ciPolicySource}
-        conftest verify --policy policy/ci
-        conftest test --combine --policy policy/ci .github/workflows/*.yml
-        ${lib.optionalString isLinux "zizmor --offline .github/workflows"}
         touch "$out"
       '';
 
     templateChecks = lib.mapAttrs mkTemplateChecks templateSpecs;
+    isLinux = lib.hasSuffix "-linux" system;
   in {
-    checks.templates = pkgs.runCommand "templates-hygiene" {
-      subChecks = builtins.attrValues templateChecks;
-    } ''touch "$out"'';
+    checks = lib.optionalAttrs isLinux {
+      templates = pkgs.runCommand "templates-hygiene" {
+        subChecks = builtins.attrValues templateChecks;
+      } ''touch "$out"'';
+    };
   };
 }
